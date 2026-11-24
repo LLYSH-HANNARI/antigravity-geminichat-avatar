@@ -1,0 +1,11 @@
+# 忽略视频宣传片素材与动效工程目录（不上传）
+video/
+
+# 常规依赖与系统文件
+node_modules/
+.DS_Store
+Thumbs.db
+
+# Rust 安装器编译产物与发布暂存目录
+installer/target/
+dist-release/

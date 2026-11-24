@@ -1,0 +1,9 @@
+{
+  "version": "2.0.0",
+  "loaderVersion": 1,
+  "repo": "LLYSH-HANNARI/antigravity-geminichat-avatar",
+  "pluginId": "antigravity-geminichat-avatar",
+  "displayName": "对话头像 (GeminiChat Avatar)",
+  "description": "Antigravity 2.0 对话流 Discord 圆形头像、按模型单独配置、会话名字固化、Sidecar 面板与自动更新插件",
+  "homepage": "https://github.com/LLYSH-HANNARI/antigravity-geminichat-avatar"
+}

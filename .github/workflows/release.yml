@@ -1,0 +1,130 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Package lightweight runtime zip
+        run: |
+          node scripts/package-runtime.mjs --out dist-release
+
+      - name: Upload runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: geminichat-avatar-runtime
+          path: dist-release/geminichat-avatar-runtime.zip
+
+  build-binaries:
+    needs: package-runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_name: ag-geminichat-avatar-win-x64.exe
+            bin_path: installer/target/x86_64-pc-windows-msvc/release/ag-geminichat-avatar.exe
+            cross: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset_name: ag-geminichat-avatar-macos-arm64
+            bin_path: installer/target/aarch64-apple-darwin/release/ag-geminichat-avatar
+            cross: false
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset_name: ag-geminichat-avatar-macos-x64
+            bin_path: installer/target/x86_64-apple-darwin/release/ag-geminichat-avatar
+            cross: true
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset_name: ag-geminichat-avatar-linux-x64
+            bin_path: installer/target/x86_64-unknown-linux-gnu/release/ag-geminichat-avatar
+            cross: false
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download runtime artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: geminichat-avatar-runtime
+          path: installer/embedded
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run unit tests (native targets)
+        if: ${{ !matrix.cross }}
+        run: cargo test --manifest-path installer/Cargo.toml
+
+      - name: Build release binary
+        run: cargo build --release --manifest-path installer/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Stage release binary
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp "${{ matrix.bin_path }}" "dist-release/${{ matrix.asset_name }}"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.asset_name }}
+          path: dist-release/${{ matrix.asset_name }}
+
+  publish-release:
+    needs: [package-runtime, build-binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: raw-artifacts
+
+      - name: Collect assets and generate manifest.json
+        run: |
+          mkdir -p dist-release
+          find raw-artifacts -type f -exec cp {} dist-release/ \;
+          node scripts/package-runtime.mjs --manifest dist-release
+          ls -lh dist-release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist-release/geminichat-avatar-runtime.zip
+            dist-release/manifest.json
+            dist-release/ag-geminichat-avatar-win-x64.exe
+            dist-release/ag-geminichat-avatar-macos-arm64
+            dist-release/ag-geminichat-avatar-macos-x64
+            dist-release/ag-geminichat-avatar-linux-x64
