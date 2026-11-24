@@ -17,9 +17,10 @@ const os = require("os");
 const DEFAULT_AVATAR_PATH = "__GEMINICHAT_AVATAR_PATH__";
 const DEFAULT_AVATAR_BASE64 = "__GEMINICHAT_AVATAR_BASE64__";
 
+const FIXED_AVATAR_SIZE = 50;
+
 const DEFAULT_CONFIG = {
   enabled: true,
-  avatarSize: 42,
   speakerName: "Gemini",
   showModelName: true,
   perModelEnabled: false,
@@ -201,7 +202,6 @@ function normalizeConfig(raw) {
   const incoming = raw && typeof raw === "object" ? raw : {};
   const cfg = {
     enabled: typeof incoming.enabled === "boolean" ? incoming.enabled : DEFAULT_CONFIG.enabled,
-    avatarSize: DEFAULT_CONFIG.avatarSize,
     speakerName: DEFAULT_CONFIG.speakerName,
     showModelName:
       typeof incoming.showModelName === "boolean"
@@ -214,11 +214,6 @@ function normalizeConfig(raw) {
     defaultAvatarFile: "",
     modelSettings: {},
   };
-
-  const sizeNum = Number(incoming.avatarSize);
-  cfg.avatarSize = Number.isFinite(sizeNum)
-    ? Math.max(24, Math.min(56, Math.round(sizeNum)))
-    : DEFAULT_CONFIG.avatarSize;
 
   const rawSpeaker = typeof incoming.speakerName === "string" ? incoming.speakerName.trim() : "";
   cfg.speakerName = rawSpeaker ? rawSpeaker.slice(0, 32) : DEFAULT_CONFIG.speakerName;
@@ -833,7 +828,6 @@ function setupAvatarController(win) {
     const avatars = preResolvedAvatars || resolveAllAvatarUrls(cfg);
     const payload = JSON.stringify({
       enabled: cfg.enabled !== false,
-      avatarSize: cfg.avatarSize || 42,
       speakerName: cfg.speakerName || "Gemini",
       showModelName: cfg.showModelName !== false,
       perModelEnabled: Boolean(cfg.perModelEnabled),
@@ -917,9 +911,9 @@ function setupAvatarController(win) {
             "  min-width: 0;",
             "}",
             ".geminichat-name-row {",
-            "  font-size: 14px;",
+            "  font-size: 18px;",
             "  font-weight: 700;",
-            "  line-height: 19px;",
+            "  line-height: 24px;",
             "  margin: 2px 0 3px 0;",
             "  color: inherit;",
             "  letter-spacing: 0.4px;",
@@ -952,7 +946,7 @@ function setupAvatarController(win) {
             ".geminichat-compact-mode .geminichat-header {",
             "  display: flex;",
             "  flex-direction: row;",
-            "  align-items: center;",
+            "  align-items: flex-start;",
             "  gap: 10px;",
             "  margin: 4px 0 8px 0;",
             "}",
@@ -966,10 +960,11 @@ function setupAvatarController(win) {
             "  display: flex;",
             "  flex-direction: column;",
             "  align-items: flex-start;",
-            "  justify-content: center;",
+            "  justify-content: flex-start;",
+            "  padding-top: 2px;",
             "}",
             ".geminichat-compact-mode .geminichat-name-row {",
-            "  line-height: 19px;",
+            "  line-height: 24px;",
             "  margin: 0 0 3px 0;",
             "}",
             ".geminichat-compact-mode .geminichat-model-row {",
@@ -1265,7 +1260,7 @@ function setupAvatarController(win) {
             return;
           }
 
-          const sizePx = cur.avatarSize || 42;
+          const sizePx = ${FIXED_AVATAR_SIZE};
           ensureStyle(sizePx);
 
           const conv = pickActiveConversationView();
@@ -1376,7 +1371,7 @@ function setupAvatarController(win) {
           };
 
           const rawTurns = collectAssistantTurnNodes(conv);
-          const turns = rawTurns.filter((node) => {
+          const candidateTurns = rawTurns.filter((node) => {
             if (node.matches('[data-testid="autoscroll-viewport"]')) return false;
             for (const other of rawTurns) {
               if (other !== node && other.contains(node)) return false;
@@ -1386,6 +1381,39 @@ function setupAvatarController(win) {
             const r = node.getBoundingClientRect();
             return r.width >= 160 && r.height >= 24;
           });
+
+          const WORK_BLOCK_SELECTOR =
+            '[data-testid="worked-for-collapsible"], [data-testid="thinking-collapsible-trigger"], [data-testid="tool-group-collapsible"]';
+          const isWorkBlockNode = (el) =>
+            Boolean(el && (el.matches(WORK_BLOCK_SELECTOR) || el.querySelector(WORK_BLOCK_SELECTOR)));
+          const userNodes = Array.from(
+            conv.querySelectorAll('[role="article"][aria-label="User message"], [data-testid="user-input-step"]')
+          );
+          const timeline = [];
+          userNodes.forEach((el) => timeline.push({ type: "user", el }));
+          candidateTurns.forEach((el) => timeline.push({ type: "assistant", el }));
+          timeline.sort((a, b) => {
+            if (a.el === b.el) return a.type === "user" ? -1 : 1;
+            const pos = a.el.compareDocumentPosition(b.el);
+            if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+            if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+            return 0;
+          });
+          const turns = [];
+          let hasHeaderSinceLastUser = false;
+          for (const item of timeline) {
+            if (item.type === "user") {
+              hasHeaderSinceLastUser = false;
+              continue;
+            }
+            if (isWorkBlockNode(item.el)) {
+              turns.push(item.el);
+              hasHeaderSinceLastUser = true;
+            } else if (!hasHeaderSinceLastUser) {
+              turns.push(item.el);
+              hasHeaderSinceLastUser = true;
+            }
+          }
 
           if (turns.length > 0) {
             const vhNow = window.innerHeight || 1;

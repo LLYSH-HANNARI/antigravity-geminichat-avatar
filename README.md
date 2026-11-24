@@ -2,7 +2,7 @@
 
 为 **Antigravity 2.0** 对话流中的 AI 回复提供 **Discord 两栏式圆形头像、按模型单独配置、会话名字固化** 以及 **原生 Sidecar 控制面板** 的独立插件项目。
 
-采用独立 Rust 安装器 + ASAR 轻量引导垫片（`dist/main.js` + `dist/geminiChatAvatar.js`），可与 `antigravity-Shittim Chest-animation`、`antigravity-effort-slider` 等其他补丁项目**零冲突共存运行**。
+采用独立 Rust 安装器 + ASAR 轻量引导垫片（`dist/main.js` + `dist/geminiChatAvatar.js`），可与其他 Antigravity 插件及补丁项目**零冲突共存运行**。
 
 ## 第一步：安装指南
 
@@ -29,7 +29,7 @@
 - **原生 Sidecar 控制面板（`Overview → Plugins → 对话头像`）**：
   - 自动跟随 Antigravity 深色 / 浅色主题，无额外遮挡弹窗；
   - 支持拖放或点击上传 PNG / JPG / WebP / GIF 图片替换默认头像（托管至 `%APPDATA%/Antigravity/geminichat-avatar/avatars/`，原图移动或删除不失效）；
-  - **圆形头像尺寸滑块**（`24px` ~ `56px`）与**模型名称开关**（实时显隐 AI 名字下方的模型胶囊标签）。
+  - 固定 `50px` Discord 风格圆形头像与大号名称展示，并支持**模型名称开关**（实时显隐 AI 名字下方的模型胶囊标签）。
 - **「单独设置」按基础模型独立配置**：
   - 自动扫描本地会话 `.db` 生成基础模型列表（自动合并 `Low / Medium / High / XHigh` 等思考等级，例如 `Gemini 4 Neon`、`Claude Opus 5.5`）；
   - 支持刷新模型列表及手动添加自定义模型，每个模型可独立设置**专属头像**与**专属显示名称**。

@@ -36,7 +36,6 @@ struct SidecarConfig {
 fn default_avatar_config() -> Value {
     json!({
         "enabled": true,
-        "avatarSize": 42,
         "speakerName": "Gemini",
         "showModelName": true,
         "perModelEnabled": false,
@@ -68,10 +67,6 @@ fn normalize_avatar_config(raw: &Value) -> Value {
         }
         if let Some(v) = src.get("perModelEnabled").and_then(|b| b.as_bool()) {
             dst.insert("perModelEnabled".to_string(), json!(v));
-        }
-        if let Some(sz) = src.get("avatarSize").and_then(|n| n.as_f64()) {
-            let clamped = sz.round().clamp(24.0, 56.0) as i64;
-            dst.insert("avatarSize".to_string(), json!(clamped));
         }
         if let Some(name) = src.get("speakerName").and_then(|s| s.as_str()) {
             let trimmed: String = name.trim().chars().take(32).collect();
@@ -200,6 +195,38 @@ fn sync_shittim_avatar_switch(custom_avatar_enabled: bool) {
             let _ = fs::write(&cfg_path, serialized);
         }
     }
+}
+
+#[cfg(windows)]
+fn detect_system_lang() -> &'static str {
+    extern "system" {
+        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+    }
+    let mut buf = [0u16; 85];
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if len > 1 {
+        let locale = String::from_utf16_lossy(&buf[..(len as usize - 1)]).to_ascii_lowercase();
+        if locale.starts_with("zh") {
+            return "zh";
+        }
+    }
+    "en"
+}
+
+#[cfg(not(windows))]
+fn detect_system_lang() -> &'static str {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = env::var(key) {
+            let trimmed = val.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                if trimmed.starts_with("zh") {
+                    return "zh";
+                }
+                return "en";
+            }
+        }
+    }
+    "en"
 }
 
 fn detect_host_is_dark() -> bool {
@@ -509,6 +536,7 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                     "updateState": update_val,
                     "discoveredModels": discovered,
                     "hostIsDark": detect_host_is_dark(),
+                    "systemLang": detect_system_lang(),
                     "userDataDir": user_data_dir().ok(),
                 }),
             );
@@ -833,6 +861,7 @@ mod tests {
         // 1. 无 token 访问 /api/state -> 401
         let r1 = send_raw_http(port, "GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(r1.starts_with("HTTP/1.1 401"));
+        assert!(matches!(detect_system_lang(), "zh" | "en"));
 
         // 2. 路径穿越拦截 -> 400
         let r2 = send_raw_http(port, "GET /assets/..%2Fsecret HTTP/1.1\r\nHost: localhost\r\n\r\n");

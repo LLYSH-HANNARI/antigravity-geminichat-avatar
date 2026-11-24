@@ -431,11 +431,7 @@ fn run_interactive_wizard() -> Result<()> {
             println!("  插件目录: {}", root.display());
         }
         if info.has_shittim_chest || info.has_effort_slider {
-            println!(
-                "  共存检测: 什亭之匣={} | effort-slider={} (均已自动兼容共存)",
-                if info.has_shittim_chest { "已安装" } else { "无" },
-                if info.has_effort_slider { "已安装" } else { "无" }
-            );
+            println!("  共存检测: 检测到其他已安装补丁，已自动兼容共存");
         }
         println!();
         println!("请选择操作:");
@@ -723,12 +719,15 @@ fn main() {
                 println!("{}", serde_json::to_string(&out)?);
             } else {
                 println!(
-                    "插件已部署: {} | ASAR 已注入: {} | 当前版本: v{} | 什亭之匣共存: {} | effort-slider 共存: {}",
+                    "插件已部署: {} | ASAR 已注入: {} | 当前版本: v{} | 其他补丁共存: {}",
                     out.installed,
                     out.asar.patched,
                     out.state.version,
-                    out.asar.has_shittim_chest,
-                    out.asar.has_effort_slider
+                    if out.asar.has_shittim_chest || out.asar.has_effort_slider {
+                        "是"
+                    } else {
+                        "否"
+                    }
                 );
             }
             Ok(0)

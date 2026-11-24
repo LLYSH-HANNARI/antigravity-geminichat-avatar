@@ -184,9 +184,18 @@ function showNativeUpdateNotification(version) {
     if (typeof Notification !== "function" || (Notification.isSupported && !Notification.isSupported())) {
       return;
     }
+    const rawLocale =
+      (app && typeof app.getLocale === "function"
+        ? app.getLocale()
+        : Intl.DateTimeFormat().resolvedOptions().locale) || "";
+    const isZh = String(rawLocale).toLowerCase().startsWith("zh");
     const notif = new Notification({
-      title: `对话头像插件已更新至 v${version}`,
-      body: "新版本已下载校验就绪，点击立即重启 Antigravity 生效。",
+      title: isZh
+        ? `对话头像插件已更新至 v${version}`
+        : `GeminiChat Avatar updated to v${version}`,
+      body: isZh
+        ? "新版本已下载校验就绪，点击立即重启 Antigravity 生效。"
+        : "New version verified and ready. Click to restart Antigravity.",
     });
     notif.on("click", () => {
       triggerRelaunch();

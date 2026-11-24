@@ -2,7 +2,7 @@
 
 ### Added
 - 新增 Rust 独立安装与管理引擎 (`installer/`)，支持交互式向导及 `install` / `uninstall` / `repair` / `update` / `config` / `status` / `hook` / `watch-update` / `deferred-swap` / `cleanup-after-pid` / `sidecar` 全套子命令
-- 新增与 `antigravity-Shittim Chest-animation` 的双向互斥联动：启用或禁用对话头像时自动同步更新 `shittim-config.json` 的 `showGeminiAvatar`，并在禁用时彻底移除注入样式以恢复主题自带头像
+- 新增与兼容主题插件的双向互斥联动：启用或禁用对话头像时自动同步更新主题头像开关，并在禁用时彻底移除注入样式以恢复主题自带头像
 - 新增全局头像拖放/点击上传与「恢复默认」功能，图片安全托管至 `%APPDATA%/Antigravity/geminichat-avatar/avatars/`
 - 新增「单独设置」功能：自动扫描本地 `.db` 并按基础模型合并思考等级（忽略 `Low/Medium/High/XHigh`），支持刷新列表、手动添加模型及为每个模型单独设置头像与名字
 - 新增「显示模型名称」开关，实时控制是否显示 AI 名字下方的模型胶囊标签
@@ -12,7 +12,7 @@
 - 新增 `version.json`、`scripts/package-runtime.mjs`、`scripts/install.bat`、`scripts/restore.bat` 及多平台 `.github/workflows/release.yml`
 
 ### Changed
-- 架构升级为 `src/loader-shim.js` ASAR 轻量引导垫片 + 外置 `runtime/` 热更新包，彻底兼容与 `antigravity-Shittim Chest-animation`、`antigravity-effort-slider` 共存
+- 架构升级为 `src/loader-shim.js` ASAR 轻量引导垫片 + 外置 `runtime/` 热更新包，可与其他已安装插件及补丁零冲突共存
 - 用户配置路径迁移至 `%APPDATA%/Antigravity/geminichat-avatar/config.json`，首次加载自动兼容迁移 v1.0.0 旧版配置
 
 ### Removed

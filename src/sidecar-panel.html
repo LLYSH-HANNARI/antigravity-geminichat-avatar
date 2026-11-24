@@ -154,17 +154,17 @@
       border-radius: 8px;
     }
     .preview-avatar {
-      width: 42px;
-      height: 42px;
+      width: 50px;
+      height: 50px;
       border-radius: 50%;
       object-fit: cover;
       border: 1px solid var(--card-border);
       flex-shrink: 0;
-      transition: width 0.12s ease, height 0.12s ease, opacity 0.15s ease;
+      transition: opacity 0.15s ease;
     }
     .preview-avatar.is-disabled { opacity: 0.35; }
     .preview-body { flex: 1; min-width: 0; }
-    .preview-name { font-size: 14px; font-weight: 700; line-height: 19px; }
+    .preview-name { font-size: 18px; font-weight: 700; line-height: 24px; }
     .preview-pill {
       display: inline-flex;
       align-items: center;
@@ -241,7 +241,7 @@
       color: var(--text-muted);
     }
 
-    /* 输入与滑块 */
+    /* 输入框 */
     .input-row {
       display: flex;
       align-items: center;
@@ -261,18 +261,6 @@
       outline: none;
     }
     .text-input:focus { border-color: var(--accent); }
-    .slider-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 12.5px;
-      font-weight: 600;
-    }
-    input[type="range"] {
-      width: 100%;
-      accent-color: var(--accent);
-      cursor: pointer;
-    }
 
     /* 拖拽上传区域 */
     .dropzone {
@@ -488,7 +476,7 @@
 <body>
   <div class="container" id="mainView">
     <div class="header">
-      <div class="header-title">对话头像设置</div>
+      <div class="header-title" data-i18n="headerTitle">对话头像设置</div>
       <div class="header-meta">
         <span id="versionLabel">v2.0.0</span>
         <span id="devBadge" class="badge" style="display:none;">DEV</span>
@@ -501,63 +489,56 @@
       <div class="preview-body">
         <div class="preview-name" id="previewName">Gemini</div>
         <div class="preview-pill" id="previewModelPill">GEMINI 4 NEON MEDIUM</div>
-        <div class="preview-msg">已启用 Discord 两栏式头像与模型标签展示</div>
+        <div class="preview-msg" data-i18n="previewMsg">已启用 Discord 两栏式头像与模型标签展示</div>
       </div>
     </div>
 
     <!-- 显示设置 -->
     <div class="section">
-      <div class="section-title">显示设置</div>
+      <div class="section-title" data-i18n="secDisplay">显示设置</div>
       <div class="card">
         <div class="row">
           <div class="row-info">
-            <div class="row-title">启用对话头像</div>
-            <div class="row-desc">在 AI 回复左侧显示圆形头像与名称栏</div>
+            <div class="row-title" data-i18n="enableTitle">启用对话头像</div>
+            <div class="row-desc" data-i18n="enableDesc">在 AI 回复左侧显示圆形头像与名称栏</div>
           </div>
           <button class="switch-btn" id="toggleEnabledBtn"></button>
         </div>
         <div class="row">
           <div class="row-info">
-            <div class="row-title">显示模型名称</div>
-            <div class="row-desc">控制 AI 名字下方是否显示当前调用的模型胶囊标签</div>
+            <div class="row-title" data-i18n="showModelTitle">显示模型名称</div>
+            <div class="row-desc" data-i18n="showModelDesc">控制 AI 名字下方是否显示当前调用的模型胶囊标签</div>
           </div>
           <button class="switch-btn" id="toggleModelNameBtn"></button>
-        </div>
-        <div class="row-col">
-          <div class="slider-head">
-            <span>圆形头像尺寸</span>
-            <span id="avatarSizeVal">42px</span>
-          </div>
-          <input type="range" id="avatarSizeRange" min="24" max="56" step="1" />
         </div>
       </div>
     </div>
 
     <!-- 全局默认头像与名称 -->
     <div class="section">
-      <div class="section-title">默认头像与全局名称</div>
+      <div class="section-title" data-i18n="secDefault">默认头像与全局名称</div>
       <div class="card">
         <div class="row-col">
-          <div class="dropzone" id="defaultDropzone" title="点击或拖放图片到此处">
+          <div class="dropzone" id="defaultDropzone" data-i18n-title="dropTitle" title="点击或拖放图片到此处">
             <img class="dropzone-img" id="defaultDropImg" alt="Default Avatar" />
             <div class="dropzone-text">
-              <div class="dropzone-main">点击或拖放图片替换默认头像</div>
+              <div class="dropzone-main" data-i18n="dropMain">点击或拖放图片替换默认头像</div>
               <div class="dropzone-sub" id="defaultAvatarSub">当前：内置默认头像 (BE2.png)</div>
             </div>
           </div>
           <div class="input-row" style="justify-content:flex-end;">
-            <button class="btn btn-ghost btn-sm" id="pickDefaultBtn">选择图片</button>
-            <button class="btn btn-ghost btn-sm" id="resetDefaultBtn">恢复默认</button>
+            <button class="btn btn-ghost btn-sm" id="pickDefaultBtn" data-i18n="pickImage">选择图片</button>
+            <button class="btn btn-ghost btn-sm" id="resetDefaultBtn" data-i18n="resetDefault">恢复默认</button>
           </div>
         </div>
         <div class="row-col">
           <div class="row-info">
-            <div class="row-title">全局显示名称</div>
-            <div class="row-desc">装插件前的历史对话默认显示 Gemini；已产生对话的名字会固化在会话中，改名仅对之后的新回复生效</div>
+            <div class="row-title" data-i18n="globalNameTitle">全局显示名称</div>
+            <div class="row-desc" data-i18n="globalNameDesc">装插件前的历史对话默认显示 Gemini；已产生对话的名字会固化在会话中，改名仅对之后的新回复生效</div>
           </div>
           <div class="input-row">
             <input type="text" class="text-input" id="globalSpeakerInput" maxlength="32" placeholder="Gemini" />
-            <button class="btn btn-sm" id="saveGlobalNameBtn">保存</button>
+            <button class="btn btn-sm" id="saveGlobalNameBtn" data-i18n="save">保存</button>
           </div>
         </div>
       </div>
@@ -565,20 +546,20 @@
 
     <!-- 单独设置（按基础模型） -->
     <div class="section">
-      <div class="section-title">单独设置（按基础模型）</div>
+      <div class="section-title" data-i18n="secPerModel">单独设置（按基础模型）</div>
       <div class="card">
         <div class="row">
           <div class="row-info">
-            <div class="row-title">开启单独设置</div>
-            <div class="row-desc">自动合并相同基础模型（忽略 Low/Medium/High/XHigh），为每个模型单独配置头像和名字</div>
+            <div class="row-title" data-i18n="perModelTitle">开启单独设置</div>
+            <div class="row-desc" data-i18n="perModelDesc">自动合并相同基础模型（忽略 Low/Medium/High/XHigh），为每个模型单独配置头像和名字</div>
           </div>
           <button class="switch-btn" id="togglePerModelBtn"></button>
         </div>
         <div class="per-model-area" id="perModelArea">
           <div class="model-toolbar">
-            <input type="text" class="text-input" id="addModelInput" maxlength="48" placeholder="手动添加模型名，如 Gemini 4 Neon" />
-            <button class="btn btn-sm" id="addModelBtn">添加</button>
-            <button class="btn btn-ghost btn-sm" id="refreshModelsBtn">刷新</button>
+            <input type="text" class="text-input" id="addModelInput" maxlength="48" data-i18n-placeholder="addModelPlaceholder" placeholder="手动添加模型名，如 Gemini 4 Neon" />
+            <button class="btn btn-sm" id="addModelBtn" data-i18n="add">添加</button>
+            <button class="btn btn-ghost btn-sm" id="refreshModelsBtn" data-i18n="refresh">刷新</button>
           </div>
           <div class="model-list" id="modelList"></div>
         </div>
@@ -587,37 +568,37 @@
 
     <!-- 同步更新设置 -->
     <div class="section">
-      <div class="section-title">同步更新设置</div>
+      <div class="section-title" data-i18n="secUpdate">同步更新设置</div>
       <div class="card">
         <div class="update-banner" id="updateBanner">
           <div class="row-info">
             <div class="update-banner-title" id="updateBannerTitle">新版本已就绪</div>
             <div class="update-banner-notes" id="updateBannerNotes"></div>
           </div>
-          <button class="btn btn-sm" id="relaunchUpdateBtn">立即重启生效</button>
+          <button class="btn btn-sm" id="relaunchUpdateBtn" data-i18n="relaunchNow">立即重启生效</button>
         </div>
         <div class="row">
           <div class="row-info">
-            <div class="row-title">当前版本：<span id="updateCurVer">v2.0.0</span></div>
+            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">v2.0.0</span></div>
             <div class="row-desc" id="updateLastCheck">上次检查：尚未检查</div>
           </div>
           <button class="btn btn-sm" id="checkUpdateBtn">检查更新</button>
         </div>
         <div class="row">
           <div class="row-info">
-            <div class="row-title">每 12 小时自动监听更新</div>
-            <div class="row-desc">从 GitHub Release 自动拉取并校验更新包</div>
+            <div class="row-title" data-i18n="autoUpdateTitle">每 12 小时自动监听更新</div>
+            <div class="row-desc" data-i18n="autoUpdateDesc">从 GitHub Release 自动拉取并校验更新包</div>
           </div>
           <button class="switch-btn" id="toggleAutoUpdateBtn"></button>
         </div>
         <div class="row-col">
           <div class="row-info">
-            <div class="row-title">GitHub 镜像前缀</div>
-            <div class="row-desc">留空使用系统代理直连；国内可填入加速前缀（如 https://gh-proxy.com/）</div>
+            <div class="row-title" data-i18n="mirrorTitle">GitHub 镜像前缀</div>
+            <div class="row-desc" data-i18n="mirrorDesc">留空使用系统代理直连；国内可填入加速前缀（如 https://gh-proxy.com/）</div>
           </div>
           <div class="input-row">
-            <input type="text" class="text-input" id="mirrorPrefixInput" placeholder="留空直连，如 https://gh-proxy.com/" />
-            <button class="btn btn-sm" id="saveMirrorBtn">保存</button>
+            <input type="text" class="text-input" id="mirrorPrefixInput" data-i18n-placeholder="mirrorPlaceholder" placeholder="留空直连，如 https://gh-proxy.com/" />
+            <button class="btn btn-sm" id="saveMirrorBtn" data-i18n="save">保存</button>
           </div>
         </div>
       </div>
@@ -625,10 +606,10 @@
 
     <!-- 危险操作：红色卸载按钮 -->
     <div class="section">
-      <div class="section-title">卸载插件</div>
+      <div class="section-title" data-i18n="secUninstall">卸载插件</div>
       <div class="danger-card">
-        <div class="danger-desc">仅剥离本插件在 Antigravity 中的补丁与文件，绝不影响什亭之匣、effort-slider 等其他已安装插件。</div>
-        <button class="btn btn-danger btn-danger-full" id="openUninstallBtn">卸载对话头像插件</button>
+        <div class="danger-desc" data-i18n="uninstallDesc">仅剥离本插件在 Antigravity 中的补丁与文件，绝不影响其他已安装插件。</div>
+        <button class="btn btn-danger btn-danger-full" id="openUninstallBtn" data-i18n="uninstallBtn">卸载对话头像插件</button>
       </div>
     </div>
   </div>
@@ -636,28 +617,28 @@
   <!-- 卸载完成视图 -->
   <div class="container">
     <div class="uninstalled-box" id="uninstalledBox">
-      <div class="row-title" style="font-size:15px;">卸载已完成</div>
+      <div class="row-title" style="font-size:15px;" data-i18n="uninstalledTitle">卸载已完成</div>
       <div class="row-desc" id="uninstalledDesc" style="font-size:12px;">
         已精确移除本插件补丁与注册信息，其他插件均保持原样。
       </div>
-      <button class="btn" id="relaunchAfterUninstallBtn">立即重启 Antigravity 生效</button>
+      <button class="btn" id="relaunchAfterUninstallBtn" data-i18n="relaunchRelaunchBtn">立即重启 Antigravity 生效</button>
     </div>
   </div>
 
   <!-- 二次确认弹窗 -->
   <div class="modal-mask" id="uninstallModal">
     <div class="modal">
-      <div class="modal-title">确认卸载对话头像插件？</div>
-      <div class="modal-body">
+      <div class="modal-title" data-i18n="modalTitle">确认卸载对话头像插件？</div>
+      <div class="modal-body" data-i18n="modalBody">
         此操作与命令行卸载逻辑完全一致，仅移除本插件对 Antigravity 的注入与插件目录，不会误伤其他插件。
       </div>
       <label class="checkbox-row">
         <input type="checkbox" id="clearUserDataCheckbox" checked />
-        <span>同时清除自定义头像、配置与会话名字历史（取消勾选则保留以便日后重装恢复）</span>
+        <span data-i18n="modalClearCheck">同时清除自定义头像、配置与会话名字历史（取消勾选则保留以便日后重装恢复）</span>
       </label>
       <div class="modal-actions">
-        <button class="btn btn-ghost" id="cancelUninstallBtn">取消</button>
-        <button class="btn btn-danger" id="confirmUninstallBtn">确认卸载</button>
+        <button class="btn btn-ghost" id="cancelUninstallBtn" data-i18n="cancel">取消</button>
+        <button class="btn btn-danger" id="confirmUninstallBtn" data-i18n="confirmUninstall">确认卸载</button>
       </div>
     </div>
   </div>
@@ -680,9 +661,224 @@
         return fetch(url, opts);
       }
 
+      const I18N = {
+        zh: {
+          docTitle: "对话头像设置 // GeminiChat Avatar",
+          headerTitle: "对话头像设置",
+          previewMsg: "已启用 Discord 两栏式头像与模型标签展示",
+          secDisplay: "显示设置",
+          enableTitle: "启用对话头像",
+          enableDesc: "在 AI 回复左侧显示圆形头像与名称栏",
+          showModelTitle: "显示模型名称",
+          showModelDesc: "控制 AI 名字下方是否显示当前调用的模型胶囊标签",
+          secDefault: "默认头像与全局名称",
+          dropTitle: "点击或拖放图片到此处",
+          dropMain: "点击或拖放图片替换默认头像",
+          currentCustomAvatar: "当前：自定义图片 ({file})",
+          currentDefaultAvatar: "当前：内置默认头像 (BE2.png)",
+          pickImage: "选择图片",
+          resetDefault: "恢复默认",
+          globalNameTitle: "全局显示名称",
+          globalNameDesc: "装插件前的历史对话默认显示 Gemini；已产生对话的名字会固化在会话中，改名仅对之后的新回复生效",
+          save: "保存",
+          secPerModel: "单独设置（按基础模型）",
+          perModelTitle: "开启单独设置",
+          perModelDesc: "自动合并相同基础模型（忽略 Low/Medium/High/XHigh），为每个模型单独配置头像和名字",
+          addModelPlaceholder: "手动添加模型名，如 Gemini 4 Neon",
+          add: "添加",
+          refresh: "刷新",
+          emptyModels: "暂未扫描到模型记录，可点击「刷新」或上方手动添加模型名称。",
+          slotTitle: "点击或拖放图片设置该模型头像",
+          change: "更换",
+          resetModelImg: "恢复默认图",
+          remove: "移除",
+          apply: "应用",
+          followGlobal: "跟随全局 ({name})",
+          secUpdate: "同步更新设置",
+          newVerReady: "新版本 v{ver} 已就绪",
+          defaultUpdateNotes: "更新包校验通过，重启后立即生效。",
+          relaunchNow: "立即重启生效",
+          curVersionPrefix: "当前版本：",
+          lastCheckPrefix: "上次检查：",
+          neverChecked: "尚未检查",
+          justNow: "刚刚",
+          minAgo: "{n} 分钟前",
+          hrAgo: "{n} 小时前",
+          dayAgo: "{n} 天前",
+          checkUpdate: "检查更新",
+          checkingUpdate: "检查中...",
+          autoUpdateTitle: "每 12 小时自动监听更新",
+          autoUpdateDesc: "从 GitHub Release 自动拉取并校验更新包",
+          mirrorTitle: "GitHub 镜像前缀",
+          mirrorDesc: "留空使用系统代理直连；国内可填入加速前缀（如 https://gh-proxy.com/）",
+          mirrorPlaceholder: "留空直连，如 https://gh-proxy.com/",
+          secUninstall: "卸载插件",
+          uninstallDesc: "仅剥离本插件在 Antigravity 中的补丁与文件，绝不影响其他已安装插件。",
+          uninstallBtn: "卸载对话头像插件",
+          uninstalledTitle: "卸载已完成",
+          relaunchRelaunchBtn: "立即重启 Antigravity 生效",
+          restoredDetail: "已精确还原：{files}。",
+          noPatchFound: "未检测到残留补丁。",
+          clearedDataNote: " 已清除自定义头像与配置。",
+          keptDataNote: " 已保留您的自定义头像与历史配置。",
+          restartHint: " 点击下方按钮重启 Antigravity 即可完全生效。",
+          modalTitle: "确认卸载对话头像插件？",
+          modalBody: "此操作与命令行卸载逻辑完全一致，仅移除本插件对 Antigravity 的注入与插件目录，不会误伤其他插件。",
+          modalClearCheck: "同时清除自定义头像、配置与会话名字历史（取消勾选则保留以便日后重装恢复）",
+          cancel: "取消",
+          confirmUninstall: "确认卸载",
+          uninstalling: "卸载中...",
+          enabled: "已启用",
+          disabled: "已禁用",
+          shown: "显示",
+          hidden: "隐藏",
+          on: "已开启",
+          off: "已关闭",
+          toastModelNameSaved: "已更新 {model} 显示名称",
+          toastFileTooLarge: "图片体积不能超过 10MB",
+          toastModelAvatarUpdated: "已更新 {model} 头像",
+          toastDefaultAvatarUpdated: "已更新默认头像",
+          toastUploadFailedInvalid: "上传失败，请确认图片格式为 PNG/JPG/WebP/GIF",
+          toastUploadFailed: "上传头像失败",
+          toastModelAvatarReset: "已恢复 {model} 默认头像",
+          toastDefaultAvatarReset: "已恢复内置默认头像",
+          toastModelRemoved: "已移除 {model}",
+          toastGlobalNameSaved: "全局名称已保存",
+          toastModelsRefreshed: "已刷新本地模型列表（共 {n} 个）",
+          toastModelAdded: "已添加模型",
+          toastNewVerFound: "发现新版本 v{ver}，已准备就绪",
+          toastUpToDate: "当前已是最新版本",
+          toastCheckUpdateFailed: "检查更新失败",
+          toastCheckUpdateReqFailed: "检查更新请求失败",
+          toastMirrorSaved: "镜像设置已保存",
+          toastRelaunching: "正在重启 Antigravity...",
+          toastUninstallFailed: "卸载失败",
+          toastUninstallReqFailed: "卸载请求失败"
+        },
+        en: {
+          docTitle: "Chat Avatar Settings // GeminiChat Avatar",
+          headerTitle: "Chat Avatar Settings",
+          previewMsg: "Discord-style avatar & model badge enabled",
+          secDisplay: "Display",
+          enableTitle: "Enable Chat Avatar",
+          enableDesc: "Show circular avatar and name header beside AI replies",
+          showModelTitle: "Show Model Badge",
+          showModelDesc: "Toggle the model pill badge beneath the AI display name",
+          secDefault: "Default Avatar & Global Name",
+          dropTitle: "Click or drop an image here",
+          dropMain: "Click or drop image to replace default avatar",
+          currentCustomAvatar: "Current: Custom image ({file})",
+          currentDefaultAvatar: "Current: Built-in default (BE2.png)",
+          pickImage: "Choose Image",
+          resetDefault: "Reset Default",
+          globalNameTitle: "Global Display Name",
+          globalNameDesc: "Conversations before installation stay Gemini; names in existing turns are locked per turn and changes apply to future replies only",
+          save: "Save",
+          secPerModel: "Per-Model Overrides (Base Model)",
+          perModelTitle: "Enable Per-Model Overrides",
+          perModelDesc: "Merge thinking levels (Low/Medium/High/XHigh) and configure avatar & name per model",
+          addModelPlaceholder: "Add model name, e.g. Gemini 4 Neon",
+          add: "Add",
+          refresh: "Refresh",
+          emptyModels: "No model records found yet. Click Refresh or add one above.",
+          slotTitle: "Click or drop an image to set avatar for this model",
+          change: "Edit",
+          resetModelImg: "Reset Image",
+          remove: "Remove",
+          apply: "Apply",
+          followGlobal: "Follow global ({name})",
+          secUpdate: "Updates",
+          newVerReady: "New version v{ver} is ready",
+          defaultUpdateNotes: "Update package verified. Restart Antigravity to apply.",
+          relaunchNow: "Restart Now",
+          curVersionPrefix: "Version: ",
+          lastCheckPrefix: "Last checked: ",
+          neverChecked: "Never",
+          justNow: "Just now",
+          minAgo: "{n} min ago",
+          hrAgo: "{n} hr ago",
+          dayAgo: "{n} d ago",
+          checkUpdate: "Check Updates",
+          checkingUpdate: "Checking...",
+          autoUpdateTitle: "Auto-check every 12 hours",
+          autoUpdateDesc: "Fetch and verify updates from GitHub Releases in background",
+          mirrorTitle: "GitHub Mirror Prefix",
+          mirrorDesc: "Leave empty for direct/system proxy, or enter a mirror prefix",
+          mirrorPlaceholder: "Optional mirror URL, e.g. https://gh-proxy.com/",
+          secUninstall: "Uninstall",
+          uninstallDesc: "Removes only this plugin's patches and files from Antigravity without affecting any other plugins.",
+          uninstallBtn: "Uninstall Chat Avatar Plugin",
+          uninstalledTitle: "Uninstall Complete",
+          relaunchRelaunchBtn: "Restart Antigravity Now",
+          restoredDetail: "Restored: {files}.",
+          noPatchFound: "No residual patch detected.",
+          clearedDataNote: " Custom avatars and settings cleared.",
+          keptDataNote: " Custom avatars and settings preserved.",
+          restartHint: " Click below to restart Antigravity.",
+          modalTitle: "Uninstall Chat Avatar Plugin?",
+          modalBody: "This runs the exact CLI uninstaller: only removes this plugin's patches and directory without touching other plugins.",
+          modalClearCheck: "Also remove custom avatars, settings, and locked session names (uncheck to keep for reinstallation)",
+          cancel: "Cancel",
+          confirmUninstall: "Uninstall",
+          uninstalling: "Uninstalling...",
+          enabled: "Enabled",
+          disabled: "Disabled",
+          shown: "Shown",
+          hidden: "Hidden",
+          on: "On",
+          off: "Off",
+          toastModelNameSaved: "Updated display name for {model}",
+          toastFileTooLarge: "Image size must not exceed 10MB",
+          toastModelAvatarUpdated: "Updated avatar for {model}",
+          toastDefaultAvatarUpdated: "Updated default avatar",
+          toastUploadFailedInvalid: "Upload failed. Only PNG/JPG/WebP/GIF supported",
+          toastUploadFailed: "Failed to upload avatar",
+          toastModelAvatarReset: "Reset avatar for {model}",
+          toastDefaultAvatarReset: "Restored built-in default avatar",
+          toastModelRemoved: "Removed {model}",
+          toastGlobalNameSaved: "Global display name saved",
+          toastModelsRefreshed: "Refreshed local models ({n} found)",
+          toastModelAdded: "Model added",
+          toastNewVerFound: "New version v{ver} is ready",
+          toastUpToDate: "Already up to date",
+          toastCheckUpdateFailed: "Update check failed",
+          toastCheckUpdateReqFailed: "Update check request failed",
+          toastMirrorSaved: "Mirror setting saved",
+          toastRelaunching: "Restarting Antigravity...",
+          toastUninstallFailed: "Uninstall failed",
+          toastUninstallReqFailed: "Uninstall request failed"
+        }
+      };
+
+      let currentLang = String((typeof navigator !== "undefined" && navigator.language) || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+
+      function t(key, params) {
+        const dict = I18N[currentLang] || I18N.en;
+        let str = dict[key] !== undefined ? dict[key] : (I18N.en[key] || key);
+        if (params && typeof params === "object") {
+          for (const k of Object.keys(params)) {
+            str = str.split("{" + k + "}").join(String(params[k]));
+          }
+        }
+        return str;
+      }
+
+      function applyStaticI18n() {
+        document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+        document.title = t("docTitle");
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          el.textContent = t(el.getAttribute("data-i18n"));
+        });
+        document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+          el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+        });
+        document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+          el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+        });
+      }
+
       let config = {
         enabled: true,
-        avatarSize: 42,
         speakerName: "Gemini",
         showModelName: true,
         perModelEnabled: false,
@@ -702,8 +898,7 @@
       let discoveredModels = [];
       let hostIsDark = true;
       let isCheckingUpdate = false;
-      let pendingUploadTarget = ""; // "" 表示全局默认，否则为基础模型名
-      let isDraggingRange = false;
+      let pendingUploadTarget = "";
       let toastTimer = null;
 
       function showToast(msg) {
@@ -722,13 +917,13 @@
 
       function formatCheckTime(ts) {
         const n = Number(ts || 0);
-        if (!n) return "尚未检查";
+        if (!n) return t("neverChecked");
         const diffMin = Math.max(0, Math.floor((Date.now() - n) / 60000));
-        if (diffMin < 1) return "刚刚";
-        if (diffMin < 60) return diffMin + " 分钟前";
+        if (diffMin < 1) return t("justNow");
+        if (diffMin < 60) return t("minAgo", { n: diffMin });
         const diffHour = Math.floor(diffMin / 60);
-        if (diffHour < 24) return diffHour + " 小时前";
-        return Math.floor(diffHour / 24) + " 天前";
+        if (diffHour < 24) return t("hrAgo", { n: diffHour });
+        return t("dayAgo", { n: Math.floor(diffHour / 24) });
       }
 
       function renderModelList() {
@@ -743,7 +938,7 @@
           const empty = document.createElement("div");
           empty.className = "row-desc";
           empty.style.padding = "12px";
-          empty.textContent = "暂未扫描到模型记录，可点击「刷新」或上方手动添加模型名称。";
+          empty.textContent = t("emptyModels");
           listEl.appendChild(empty);
           return;
         }
@@ -755,13 +950,13 @@
 
           const slot = document.createElement("div");
           slot.className = "model-avatar-slot";
-          slot.title = "点击或拖放图片设置该模型头像";
+          slot.title = t("slotTitle");
           const img = document.createElement("img");
           img.src = entry.avatarFile ? avatarSrcForFile(entry.avatarFile) : avatarSrcForFile(config.defaultAvatarFile);
           img.alt = baseModel;
           const overlay = document.createElement("div");
           overlay.className = "model-avatar-overlay";
-          overlay.textContent = "更换";
+          overlay.textContent = t("change");
           slot.appendChild(img);
           slot.appendChild(overlay);
 
@@ -782,7 +977,7 @@
           if (entry.avatarFile) {
             const resetBtn = document.createElement("button");
             resetBtn.className = "btn btn-ghost btn-sm";
-            resetBtn.textContent = "恢复默认图";
+            resetBtn.textContent = t("resetModelImg");
             resetBtn.addEventListener("click", () => resetAvatar(baseModel));
             actions.appendChild(resetBtn);
           }
@@ -790,7 +985,7 @@
           if (entry.manual) {
             const delBtn = document.createElement("button");
             delBtn.className = "btn btn-ghost btn-sm";
-            delBtn.textContent = "移除";
+            delBtn.textContent = t("remove");
             delBtn.addEventListener("click", () => removeCustomModel(baseModel));
             actions.appendChild(delBtn);
           }
@@ -804,12 +999,12 @@
           nameInput.type = "text";
           nameInput.className = "text-input";
           nameInput.maxLength = 32;
-          nameInput.placeholder = "跟随全局 (" + (config.speakerName || "Gemini") + ")";
+          nameInput.placeholder = t("followGlobal", { name: config.speakerName || "Gemini" });
           nameInput.value = entry.speakerName || "";
 
           const saveBtn = document.createElement("button");
           saveBtn.className = "btn btn-ghost btn-sm";
-          saveBtn.textContent = "应用";
+          saveBtn.textContent = t("apply");
           const commitModelName = () => {
             const nextVal = nameInput.value.trim();
             const nextSettings = Object.assign({}, config.modelSettings || {});
@@ -821,7 +1016,7 @@
             }
             nextSettings[baseModel] = curEntry;
             void pushConfig({ modelSettings: nextSettings });
-            showToast("已更新 " + baseModel + " 显示名称");
+            showToast(t("toastModelNameSaved", { model: baseModel }));
           };
           saveBtn.addEventListener("click", commitModelName);
           nameInput.addEventListener("keydown", (e) => {
@@ -850,25 +1045,17 @@
 
         const isOn = config.enabled !== false;
         const toggleEnabledBtn = document.getElementById("toggleEnabledBtn");
-        toggleEnabledBtn.textContent = isOn ? "已启用" : "已禁用";
+        toggleEnabledBtn.textContent = isOn ? t("enabled") : t("disabled");
         toggleEnabledBtn.classList.toggle("is-off", !isOn);
 
         const showModel = config.showModelName !== false;
         const toggleModelNameBtn = document.getElementById("toggleModelNameBtn");
-        toggleModelNameBtn.textContent = showModel ? "显示" : "隐藏";
+        toggleModelNameBtn.textContent = showModel ? t("shown") : t("hidden");
         toggleModelNameBtn.classList.toggle("is-off", !showModel);
-
-        const sz = Number(config.avatarSize || 42);
-        if (!isDraggingRange) {
-          document.getElementById("avatarSizeRange").value = String(sz);
-        }
-        document.getElementById("avatarSizeVal").textContent = sz + "px";
 
         const defaultSrc = avatarSrcForFile(config.defaultAvatarFile);
         const previewImg = document.getElementById("previewAvatar");
         previewImg.src = defaultSrc;
-        previewImg.style.width = sz + "px";
-        previewImg.style.height = sz + "px";
         previewImg.classList.toggle("is-disabled", !isOn);
 
         const gName = (config.speakerName || "Gemini").trim() || "Gemini";
@@ -877,8 +1064,8 @@
 
         document.getElementById("defaultDropImg").src = defaultSrc;
         document.getElementById("defaultAvatarSub").textContent = config.defaultAvatarFile
-          ? "当前：自定义图片 (" + config.defaultAvatarFile + ")"
-          : "当前：内置默认头像 (BE2.png)";
+          ? t("currentCustomAvatar", { file: config.defaultAvatarFile })
+          : t("currentDefaultAvatar");
 
         const gInput = document.getElementById("globalSpeakerInput");
         if (document.activeElement !== gInput) {
@@ -887,7 +1074,7 @@
 
         const perModelOn = Boolean(config.perModelEnabled);
         const togglePerModelBtn = document.getElementById("togglePerModelBtn");
-        togglePerModelBtn.textContent = perModelOn ? "已开启" : "已关闭";
+        togglePerModelBtn.textContent = perModelOn ? t("on") : t("off");
         togglePerModelBtn.classList.toggle("is-off", !perModelOn);
         document.getElementById("perModelArea").classList.toggle("visible", perModelOn);
 
@@ -899,18 +1086,18 @@
         const pendingVer = updateState.pendingUpdateVersion;
         banner.classList.toggle("visible", Boolean(pendingVer));
         if (pendingVer) {
-          document.getElementById("updateBannerTitle").textContent = "新版本 v" + pendingVer + " 已就绪";
-          document.getElementById("updateBannerNotes").textContent = updateState.pendingUpdateNotes || "更新包校验通过，重启后立即生效。";
+          document.getElementById("updateBannerTitle").textContent = t("newVerReady", { ver: pendingVer });
+          document.getElementById("updateBannerNotes").textContent = updateState.pendingUpdateNotes || t("defaultUpdateNotes");
         }
-        document.getElementById("updateLastCheck").textContent = "上次检查：" + formatCheckTime(updateState.lastCheckAt);
+        document.getElementById("updateLastCheck").textContent = t("lastCheckPrefix") + formatCheckTime(updateState.lastCheckAt);
 
         const checkBtn = document.getElementById("checkUpdateBtn");
         checkBtn.disabled = isCheckingUpdate;
-        checkBtn.textContent = isCheckingUpdate ? "检查中..." : "检查更新";
+        checkBtn.textContent = isCheckingUpdate ? t("checkingUpdate") : t("checkUpdate");
 
         const autoOn = updateState.autoUpdate !== false;
         const autoBtn = document.getElementById("toggleAutoUpdateBtn");
-        autoBtn.textContent = autoOn ? "已启用" : "已禁用";
+        autoBtn.textContent = autoOn ? t("enabled") : t("disabled");
         autoBtn.classList.toggle("is-off", !autoOn);
 
         const mirrorInput = document.getElementById("mirrorPrefixInput");
@@ -925,6 +1112,12 @@
           if (!res.ok) return;
           const data = await res.json();
           if (data && data.ok) {
+            if (data.systemLang === "zh" || data.systemLang === "en") {
+              if (currentLang !== data.systemLang) {
+                currentLang = data.systemLang;
+                applyStaticI18n();
+              }
+            }
             if (data.config) config = data.config;
             if (data.updateState) updateState = data.updateState;
             if (Array.isArray(data.discoveredModels)) discoveredModels = data.discoveredModels;
@@ -962,7 +1155,7 @@
       function uploadAvatarFile(file, targetModel) {
         if (!file) return;
         if (file.size > 10 * 1024 * 1024) {
-          showToast("图片体积不能超过 10MB");
+          showToast(t("toastFileTooLarge"));
           return;
         }
         const reader = new FileReader();
@@ -984,12 +1177,12 @@
             if (data && data.ok && data.config) {
               config = data.config;
               renderAll();
-              showToast(targetModel ? "已更新 " + targetModel + " 头像" : "已更新默认头像");
+              showToast(targetModel ? t("toastModelAvatarUpdated", { model: targetModel }) : t("toastDefaultAvatarUpdated"));
             } else {
-              showToast((data && data.error) || "上传失败，请确认图片格式为 PNG/JPG/WebP/GIF");
+              showToast((data && data.error) || t("toastUploadFailedInvalid"));
             }
           } catch (_) {
-            showToast("上传头像失败");
+            showToast(t("toastUploadFailed"));
           }
         };
         reader.readAsDataURL(file);
@@ -1005,7 +1198,7 @@
           if (data && data.ok && data.config) {
             config = data.config;
             renderAll();
-            showToast(targetModel ? "已恢复 " + targetModel + " 默认头像" : "已恢复内置默认头像");
+            showToast(targetModel ? t("toastModelAvatarReset", { model: targetModel }) : t("toastDefaultAvatarReset"));
           }
         } catch (_) {}
       }
@@ -1020,7 +1213,7 @@
           if (data && data.ok && data.config) {
             config = data.config;
             renderAll();
-            showToast("已移除 " + baseModel);
+            showToast(t("toastModelRemoved", { model: baseModel }));
           }
         } catch (_) {}
       }
@@ -1040,27 +1233,11 @@
         });
       }
 
-      // 事件绑定
       document.getElementById("toggleEnabledBtn").addEventListener("click", () => {
         void pushConfig({ enabled: config.enabled === false });
       });
       document.getElementById("toggleModelNameBtn").addEventListener("click", () => {
         void pushConfig({ showModelName: config.showModelName === false });
-      });
-
-      const sizeRange = document.getElementById("avatarSizeRange");
-      sizeRange.addEventListener("mousedown", () => { isDraggingRange = true; });
-      window.addEventListener("mouseup", () => { isDraggingRange = false; });
-      sizeRange.addEventListener("input", () => {
-        const sz = Number(sizeRange.value);
-        config.avatarSize = sz;
-        document.getElementById("avatarSizeVal").textContent = sz + "px";
-        document.getElementById("previewAvatar").style.width = sz + "px";
-        document.getElementById("previewAvatar").style.height = sz + "px";
-      });
-      sizeRange.addEventListener("change", () => {
-        isDraggingRange = false;
-        void pushConfig({ avatarSize: Number(sizeRange.value) });
       });
 
       const defaultDropzone = document.getElementById("defaultDropzone");
@@ -1077,7 +1254,7 @@
       const saveGlobalName = () => {
         const val = document.getElementById("globalSpeakerInput").value.trim() || "Gemini";
         void pushConfig({ speakerName: val });
-        showToast("全局名称已保存");
+        showToast(t("toastGlobalNameSaved"));
       };
       document.getElementById("saveGlobalNameBtn").addEventListener("click", saveGlobalName);
       document.getElementById("globalSpeakerInput").addEventListener("keydown", (e) => {
@@ -1095,7 +1272,7 @@
           if (data && data.ok && Array.isArray(data.discoveredModels)) {
             discoveredModels = data.discoveredModels;
             renderAll();
-            showToast("已刷新本地模型列表（共 " + discoveredModels.length + " 个）");
+            showToast(t("toastModelsRefreshed", { n: discoveredModels.length }));
           }
         } catch (_) {}
       });
@@ -1114,7 +1291,7 @@
             config = data.config;
             input.value = "";
             renderAll();
-            showToast("已添加模型");
+            showToast(t("toastModelAdded"));
           }
         } catch (_) {}
       };
@@ -1123,7 +1300,6 @@
         if (e.key === "Enter") void addCustomModel();
       });
 
-      // 更新控制
       document.getElementById("checkUpdateBtn").addEventListener("click", async () => {
         if (isCheckingUpdate) return;
         isCheckingUpdate = true;
@@ -1134,15 +1310,15 @@
           if (data && data.updateState) updateState = data.updateState;
           if (data && data.ok && data.result) {
             if (data.result.status === "updated" || data.result.status === "updated_staged") {
-              showToast("发现新版本 v" + data.result.version + "，已准备就绪");
+              showToast(t("toastNewVerFound", { ver: data.result.version }));
             } else {
-              showToast("当前已是最新版本");
+              showToast(t("toastUpToDate"));
             }
           } else {
-            showToast((data && data.error) || "检查更新失败");
+            showToast((data && data.error) || t("toastCheckUpdateFailed"));
           }
         } catch (_) {
-          showToast("检查更新请求失败");
+          showToast(t("toastCheckUpdateReqFailed"));
         } finally {
           isCheckingUpdate = false;
           renderAll();
@@ -1175,7 +1351,7 @@
           if (data && data.ok && data.updateState) {
             updateState = data.updateState;
             renderAll();
-            showToast("镜像设置已保存");
+            showToast(t("toastMirrorSaved"));
           }
         } catch (_) {}
       });
@@ -1183,13 +1359,12 @@
       const triggerRelaunch = async () => {
         try {
           await apiFetch("/api/relaunch", { method: "POST", body: "{}" });
-          showToast("正在重启 Antigravity...");
+          showToast(t("toastRelaunching"));
         } catch (_) {}
       };
       document.getElementById("relaunchUpdateBtn").addEventListener("click", triggerRelaunch);
       document.getElementById("relaunchAfterUninstallBtn").addEventListener("click", triggerRelaunch);
 
-      // 卸载二次确认
       const uninstallModal = document.getElementById("uninstallModal");
       document.getElementById("openUninstallBtn").addEventListener("click", () => {
         uninstallModal.classList.add("visible");
@@ -1200,7 +1375,7 @@
       document.getElementById("confirmUninstallBtn").addEventListener("click", async () => {
         const btn = document.getElementById("confirmUninstallBtn");
         btn.disabled = true;
-        btn.textContent = "卸载中...";
+        btn.textContent = t("uninstalling");
         const clearUserData = document.getElementById("clearUserDataCheckbox").checked;
         try {
           const res = await apiFetch("/api/uninstall", {
@@ -1213,26 +1388,28 @@
             document.getElementById("mainView").style.display = "none";
             document.getElementById("uninstalledBox").classList.add("visible");
             const restored = Array.isArray(data.restoredFiles) && data.restoredFiles.length > 0
-              ? "已精确还原：" + data.restoredFiles.join("、") + "。"
-              : "未检测到残留补丁。";
+              ? t("restoredDetail", { files: data.restoredFiles.join(", ") })
+              : t("noPatchFound");
             document.getElementById("uninstalledDesc").textContent =
-              restored + (clearUserData ? " 已清除自定义头像与配置。" : " 已保留您的自定义头像与历史配置。") + " 点击下方按钮重启 Antigravity 即可完全生效。";
+              restored + (clearUserData ? t("clearedDataNote") : t("keptDataNote")) + t("restartHint");
           } else {
-            showToast((data && data.error) || "卸载失败");
+            showToast((data && data.error) || t("toastUninstallFailed"));
           }
         } catch (_) {
           uninstallModal.classList.remove("visible");
-          showToast("卸载请求失败");
+          showToast(t("toastUninstallReqFailed"));
         } finally {
           btn.disabled = false;
-          btn.textContent = "确认卸载";
+          btn.textContent = t("confirmUninstall");
         }
       });
 
+      applyStaticI18n();
+      renderAll();
       void fetchState();
       setInterval(() => {
         const activeTag = document.activeElement && document.activeElement.tagName;
-        if (!isDraggingRange && activeTag !== "INPUT" && document.getElementById("mainView").style.display !== "none") {
+        if (activeTag !== "INPUT" && document.getElementById("mainView").style.display !== "none") {
           void fetchState();
         }
       }, 3500);
