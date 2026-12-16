@@ -18,8 +18,9 @@ use paths::{
     plugin_binary_path, plugin_root, relaunch_antigravity, user_data_dir,
 };
 use plugin::{
-    ensure_session_baseline, extract_runtime_zip_atomic, install_self_binary, read_state,
-    write_plugin_manifests, write_state, DEFAULT_VERSION, EMBEDDED_RUNTIME_ZIP,
+    clear_pending_update_fields, ensure_session_baseline, extract_runtime_zip_atomic,
+    install_self_binary, read_runtime_version, read_state, write_plugin_manifests, write_state,
+    DEFAULT_VERSION, EMBEDDED_RUNTIME_ZIP,
 };
 use serde::Serialize;
 use std::env;
@@ -95,6 +96,15 @@ enum Commands {
         check_interval_hours: Option<u64>,
         #[arg(long)]
         mirror: Option<String>,
+        #[arg(long)]
+        clear_pending_update: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 使用当前引擎重新同步 plugin.json / hooks.json / sidecar.json（供自更新接力调用）
+    SyncMetadata {
+        #[arg(long)]
+        version: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -384,6 +394,12 @@ fn prompt_relaunch_and_return_to_menu(action_label: &str, asar_path: &Path) {
 
     let lower = ans.to_ascii_lowercase();
     if lower.is_empty() || lower == "y" || lower == "yes" {
+        if let Ok(root) = plugin_root() {
+            let mut st = read_state(&root);
+            if clear_pending_update_fields(&mut st) {
+                let _ = write_state(&root, &st);
+            }
+        }
         match relaunch_antigravity(asar_path, |msg| println!("{msg}")) {
             Ok(true) => println!("[完成] Antigravity 已在后台独立重启，正在返回主菜单..."),
             Ok(false) => println!("[提示] 请手动启动 Antigravity 生效，正在返回主菜单..."),
@@ -484,7 +500,10 @@ fn run_interactive_wizard() -> Result<()> {
                     Ok(report) => {
                         let mut next_state = read_state(&root);
                         next_state.last_repaired_fingerprint = Some(report.sha256.clone());
+                        next_state.loader_version = LOADER_VERSION;
+                        next_state.pending_loader_upgrade = false;
                         let _ = write_state(&root, &next_state);
+                        let _ = write_plugin_manifests(&root, &next_state.version);
                         println!("[完成] 修复成功！注入模块: {}", report.patched_files.join(", "));
                         prompt_relaunch_and_return_to_menu("ASAR 修复", &asar_path);
                     }
@@ -618,7 +637,10 @@ fn main() {
             if root.exists() {
                 let mut state = read_state(&root);
                 state.last_repaired_fingerprint = Some(report.sha256.clone());
+                state.loader_version = LOADER_VERSION;
+                state.pending_loader_upgrade = false;
                 let _ = write_state(&root, &state);
+                let _ = write_plugin_manifests(&root, &state.version);
             }
             if json {
                 println!(
@@ -626,6 +648,7 @@ fn main() {
                     serde_json::json!({
                         "ok": true,
                         "asarPath": asar_path,
+                        "loaderVersion": LOADER_VERSION,
                         "report": report,
                     })
                 );
@@ -672,6 +695,7 @@ fn main() {
             auto_update,
             check_interval_hours,
             mirror,
+            clear_pending_update,
             json,
         }) => (|| -> Result<i32> {
             let root = plugin_root()?;
@@ -685,11 +709,33 @@ fn main() {
             if let Some(m) = mirror {
                 state.mirror_prefix = m.trim().to_string();
             }
+            if clear_pending_update {
+                clear_pending_update_fields(&mut state);
+            }
             write_state(&root, &state)?;
             if json {
                 println!("{}", serde_json::json!({ "ok": true, "state": state }));
             } else {
                 println!("[完成] 已更新配置");
+            }
+            Ok(0)
+        })()
+        .unwrap_or_else(|err| {
+            if json {
+                println!("{}", serde_json::json!({ "ok": false, "error": format!("{err:#}") }));
+            } else {
+                eprintln!("[错误] {err:#}");
+            }
+            1
+        }),
+        Some(Commands::SyncMetadata { version, json }) => (|| -> Result<i32> {
+            let root = plugin_root()?;
+            let ver = version.unwrap_or_else(|| read_runtime_version(&root));
+            write_plugin_manifests(&root, &ver)?;
+            if json {
+                println!("{}", serde_json::json!({ "ok": true, "version": ver }));
+            } else {
+                println!("[完成] 已同步插件元数据 (v{ver})");
             }
             Ok(0)
         })()

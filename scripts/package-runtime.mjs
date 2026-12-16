@@ -9,7 +9,7 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 
 /** 运行时依赖的资源文件 */
-const RUNTIME_ASSETS = ["BE2.png"];
+const RUNTIME_ASSETS = ["DefaultAvatar_Gemini.jpg", "DefaultAvatar_Claude.jpg"];
 
 /** 预计算标准 IEEE 802.3 CRC32 查找表 */
 const CRC_TABLE = (() => {

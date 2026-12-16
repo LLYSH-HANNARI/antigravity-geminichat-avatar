@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-pub const LOADER_VERSION: u32 = 1;
+pub const LOADER_VERSION: u32 = 2;
 
 const HOOK_START: &str = "// === GEMINICHAT AVATAR PATCH START ===";
 const HOOK_END: &str = "// === GEMINICHAT AVATAR PATCH END ===";

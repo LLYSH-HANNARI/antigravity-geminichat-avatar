@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="88" viewBox="0 0 680 88">
+  <style>
+    .ascii {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 13px;
+      fill: #e6edf3;
+      white-space: pre;
+    }
+    .zzz {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      fill: #8b949e;
+      opacity: 0;
+    }
+    .ground {
+      stroke: #30363d;
+      stroke-width: 1;
+    }
+    @media (prefers-color-scheme: light) {
+      .ascii  { fill: #24292f; }
+      .zzz    { fill: #6e7781; }
+      .ground { stroke: #d0d7de; }
+    }
+
+    .tail-1 { animation: t1 5s steps(1, end) infinite; }
+    .tail-2 { animation: t2 5s steps(1, end) infinite; }
+    @keyframes t1 { 0%, 88%, 96%, 100% { opacity: 1; } 90%, 94% { opacity: 0; } }
+    @keyframes t2 { 0%, 88%, 96%, 100% { opacity: 0; } 90%, 94% { opacity: 1; } }
+
+    .z1 { font-size: 11px; animation: float-z 3.6s ease-out infinite 0s; }
+    .z2 { font-size: 13px; animation: float-z 3.6s ease-out infinite 1.2s; }
+    .z3 { font-size: 15px; animation: float-z 3.6s ease-out infinite 2.4s; }
+
+    @keyframes float-z {
+      0%   { opacity: 0; transform: translate(0px, 0px); }
+      20%  { opacity: 0.9; }
+      80%  { opacity: 0.6; }
+      100% { opacity: 0; transform: translate(-16px, -28px); }
+    }
+  </style>
+
+  <line x1="0" y1="82" x2="680" y2="82" class="ground" />
+
+  <text class="zzz z1" x="248" y="46">z</text>
+  <text class="zzz z2" x="240" y="40">Z</text>
+  <text class="zzz z3" x="232" y="34">z</text>
+
+  <g transform="translate(228, 0)">
+    <text class="ascii" x="0" y="36" xml:space="preserve">      |\      _,,,---,,_</text>
+    <text class="ascii tail-1" x="0" y="50" xml:space="preserve">      /,`.-'`'    -.  ;-;;,_</text>
+    <text class="ascii tail-2" x="0" y="50" xml:space="preserve">      /,`.-'`'    -.  ;-;;,~</text>
+    <text class="ascii" x="0" y="64" xml:space="preserve">     |,4-  ) )-,_. ,\ (  `'-'</text>
+    <text class="ascii" x="0" y="78" xml:space="preserve">    '---''(_/--'  `-'\_)</text>
+  </g>
+</svg>

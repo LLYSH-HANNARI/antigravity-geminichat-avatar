@@ -1,25 +1,32 @@
-use crate::models::{discover_local_base_models, normalize_base_model_name};
+use crate::models::{
+    discover_local_models_summary, is_deprecated_base_model, normalize_base_model_name,
+    LocalModelsSummary,
+};
+use crate::patcher::{inspect_asar, patch_asar_in_place, LOADER_VERSION};
 use crate::paths::{
     avatar_config_path, avatars_dir, conversations_dir, detect_asar_path, gemini_config_dir,
-    plugin_root, relaunch_antigravity, shittim_config_path, shittim_plugin_root, user_data_dir,
-    SHITTIM_PLUGIN_ID,
+    plugin_binary_path, plugin_root, relaunch_antigravity, shittim_config_path,
+    shittim_plugin_root, user_data_dir, SHITTIM_PLUGIN_ID,
 };
-use crate::plugin::{read_state, write_state};
+use crate::plugin::{
+    clear_pending_update_fields, read_runtime_version, read_state, write_plugin_manifests,
+    write_state,
+};
 use crate::run_uninstall;
-use crate::updater::{check_and_apply_update, now_millis};
+use crate::updater::{check_and_apply_update, is_newer_version, now_millis};
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(target_os = "windows")]
 use crate::paths::CREATE_NO_WINDOW;
@@ -28,9 +35,133 @@ use std::os::windows::process::CommandExt;
 
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AVATAR_BYTES: usize = 10 * 1024 * 1024;
+const MODELS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct AsarStatusCacheEntry {
+    asar_path: PathBuf,
+    file_len: u64,
+    modified: Option<SystemTime>,
+    value: Value,
+}
+
+struct ModelsCacheEntry {
+    conv_dir: PathBuf,
+    scanned_at: Instant,
+    summary: LocalModelsSummary,
+}
+
+static ASAR_STATUS_CACHE: OnceLock<Mutex<Option<AsarStatusCacheEntry>>> = OnceLock::new();
+static MODELS_SUMMARY_CACHE: OnceLock<Mutex<Option<ModelsCacheEntry>>> = OnceLock::new();
+
+fn invalidate_asar_status_cache() {
+    if let Some(lock) = ASAR_STATUS_CACHE.get() {
+        if let Ok(mut guard) = lock.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn get_cached_models_summary(force_refresh: bool) -> LocalModelsSummary {
+    let Ok(conv_dir) = conversations_dir() else {
+        return LocalModelsSummary::default();
+    };
+    let lock = MODELS_SUMMARY_CACHE.get_or_init(|| Mutex::new(None));
+    if !force_refresh {
+        if let Ok(guard) = lock.lock() {
+            if let Some(entry) = guard.as_ref() {
+                if entry.conv_dir == conv_dir && entry.scanned_at.elapsed() < MODELS_CACHE_TTL {
+                    return entry.summary.clone();
+                }
+            }
+        }
+    }
+    let summary = discover_local_models_summary(&conv_dir);
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(ModelsCacheEntry {
+            conv_dir,
+            scanned_at: Instant::now(),
+            summary: summary.clone(),
+        });
+    }
+    summary
+}
+
+/// 清理 avatars/ 目录中已不再被 config.json 引用的孤儿图片文件，防止频繁换图/重置/删模型造成磁盘堆积
+fn prune_orphan_avatar_files(cfg: &Value) {
+    let Ok(dir) = avatars_dir() else {
+        return;
+    };
+    if !dir.exists() {
+        return;
+    }
+    let mut active: HashSet<String> = HashSet::new();
+    if let Some(obj) = cfg.as_object() {
+        if let Some(def_file) = obj.get("defaultAvatarFile").and_then(|v| v.as_str()) {
+            let clean = sanitize_avatar_file_name(def_file);
+            if !clean.is_empty() {
+                active.insert(clean);
+            }
+        }
+        if let Some(ms) = obj.get("modelSettings").and_then(|v| v.as_object()) {
+            for entry in ms.values() {
+                if let Some(af) = entry.get("avatarFile").and_then(|v| v.as_str()) {
+                    let clean = sanitize_avatar_file_name(af);
+                    if !clean.is_empty() {
+                        active.insert(clean);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                if !active.contains(name) {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    }
+}
+
+/// 检测磁盘是否存在尚未退出切换的 staged ASAR 或新版引擎二进制
+fn has_pending_staged_swap(root: &Path) -> bool {
+    let local_bin = plugin_binary_path(root);
+    if Path::new(&format!("{}.new", local_bin.display())).exists() {
+        return true;
+    }
+    if let Ok(asar_path) = detect_asar_path(None) {
+        if Path::new(&format!("{}.geminichat-staged", asar_path.display())).exists() {
+            return true;
+        }
+    }
+    false
+}
 
 struct SidecarConfig {
     token: Option<String>,
+}
+
+fn default_away_easter_egg_config() -> Value {
+    json!({
+        "enabled": false
+    })
+}
+
+fn normalize_away_easter_egg(raw: Option<&Value>) -> Value {
+    let enabled = raw
+        .and_then(|v| v.as_object())
+        .and_then(|obj| obj.get("enabled"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    json!({
+        "enabled": enabled
+    })
 }
 
 fn default_avatar_config() -> Value {
@@ -40,7 +171,8 @@ fn default_avatar_config() -> Value {
         "showModelName": true,
         "perModelEnabled": false,
         "defaultAvatarFile": "",
-        "modelSettings": {}
+        "modelSettings": {},
+        "awayEasterEgg": default_away_easter_egg_config()
     })
 }
 
@@ -88,10 +220,17 @@ fn normalize_avatar_config(raw: &Value) -> Value {
         if let Some(ms) = src.get("modelSettings").and_then(|v| v.as_object()) {
             let mut next_ms = Map::new();
             for (k, v) in ms {
-                let base_key = normalize_base_model_name(k);
                 let Some(obj) = v.as_object() else {
                     continue;
                 };
+                // 自动清理旧版手动添加条目与已下线模型条目（3.x Flash / 独立 Tiered）
+                if obj.get("manual").and_then(|b| b.as_bool()) == Some(true) {
+                    continue;
+                }
+                let base_key = normalize_base_model_name(k);
+                if is_deprecated_base_model(k) || is_deprecated_base_model(&base_key) {
+                    continue;
+                }
                 let mut entry = Map::new();
                 if let Some(sn) = obj.get("speakerName").and_then(|s| s.as_str()) {
                     let t: String = sn.trim().chars().take(32).collect();
@@ -105,15 +244,95 @@ fn normalize_avatar_config(raw: &Value) -> Value {
                         entry.insert("avatarFile".to_string(), json!(sf));
                     }
                 }
-                if obj.get("manual").and_then(|b| b.as_bool()) == Some(true) {
-                    entry.insert("manual".to_string(), json!(true));
+                if !entry.is_empty() {
+                    next_ms.insert(base_key, Value::Object(entry));
                 }
-                next_ms.insert(base_key, Value::Object(entry));
             }
             dst.insert("modelSettings".to_string(), Value::Object(next_ms));
         }
+        if let Some(away_val) = src.get("awayEasterEgg") {
+            dst.insert(
+                "awayEasterEgg".to_string(),
+                normalize_away_easter_egg(Some(away_val)),
+            );
+        }
     }
     cfg
+}
+
+fn build_asar_status_json() -> Value {
+    let lock = ASAR_STATUS_CACHE.get_or_init(|| Mutex::new(None));
+    match detect_asar_path(None) {
+        Ok(asar_path) => {
+            let meta = fs::metadata(&asar_path).ok();
+            let file_len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified = meta.as_ref().and_then(|m| m.modified().ok());
+            if meta.is_some() {
+                if let Ok(guard) = lock.lock() {
+                    if let Some(cached) = guard.as_ref() {
+                        if cached.asar_path == asar_path
+                            && cached.file_len == file_len
+                            && cached.modified == modified
+                        {
+                            return cached.value.clone();
+                        }
+                    }
+                }
+            }
+
+            let val = match inspect_asar(&asar_path) {
+                Ok(info) => {
+                    let outdated = info
+                        .loader_version
+                        .map(|v| v < LOADER_VERSION)
+                        .unwrap_or(true);
+                    let needs_repair = info.exists && (!info.patched || outdated);
+                    json!({
+                        "exists": info.exists,
+                        "patched": info.patched,
+                        "loaderVersion": info.loader_version,
+                        "expectedLoaderVersion": LOADER_VERSION,
+                        "appVersion": info.app_version,
+                        "needsRepair": needs_repair,
+                        "asarPath": asar_path,
+                        "error": Value::Null,
+                    })
+                }
+                Err(e) => json!({
+                    "exists": asar_path.exists(),
+                    "patched": false,
+                    "loaderVersion": Value::Null,
+                    "expectedLoaderVersion": LOADER_VERSION,
+                    "appVersion": Value::Null,
+                    "needsRepair": true,
+                    "asarPath": asar_path,
+                    "error": format!("{e:#}"),
+                }),
+            };
+
+            if meta.is_some() {
+                if let Ok(mut guard) = lock.lock() {
+                    *guard = Some(AsarStatusCacheEntry {
+                        asar_path,
+                        file_len,
+                        modified,
+                        value: val.clone(),
+                    });
+                }
+            }
+            val
+        }
+        Err(e) => json!({
+            "exists": false,
+            "patched": false,
+            "loaderVersion": Value::Null,
+            "expectedLoaderVersion": LOADER_VERSION,
+            "appVersion": Value::Null,
+            "needsRepair": false,
+            "asarPath": "",
+            "error": format!("{e:#}"),
+        }),
+    }
 }
 
 fn read_avatar_config() -> Value {
@@ -122,7 +341,21 @@ fn read_avatar_config() -> Value {
     };
     if let Ok(raw) = fs::read_to_string(&cfg_path) {
         if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-            return normalize_avatar_config(&parsed);
+            let normalized = normalize_avatar_config(&parsed);
+            // 若旧配置包含已移除的 manual 或已下线模型条目，自动回写并回收孤儿头像
+            let had_stale_model_entries = parsed
+                .get("modelSettings")
+                .and_then(|v| v.as_object())
+                .zip(normalized.get("modelSettings").and_then(|v| v.as_object()))
+                .map(|(old_ms, new_ms)| old_ms != new_ms)
+                .unwrap_or(false);
+            if had_stale_model_entries {
+                if let Ok(saved) = write_avatar_config_full(&normalized) {
+                    prune_orphan_avatar_files(&saved);
+                    return saved;
+                }
+            }
+            return normalized;
         }
     }
     default_avatar_config()
@@ -144,6 +377,17 @@ fn write_merged_avatar_config(partial: &Map<String, Value>) -> Result<Value> {
     let mut cur = read_avatar_config();
     if let Some(obj) = cur.as_object_mut() {
         for (k, v) in partial {
+            if k == "awayEasterEgg" {
+                if let (Some(cur_away), Some(in_away)) = (
+                    obj.get_mut("awayEasterEgg").and_then(|x| x.as_object_mut()),
+                    v.as_object(),
+                ) {
+                    for (ak, av) in in_away {
+                        cur_away.insert(ak.clone(), av.clone());
+                    }
+                    continue;
+                }
+            }
             obj.insert(k.clone(), v.clone());
         }
     }
@@ -378,14 +622,24 @@ fn detect_image_magic_ext(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-fn send_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+fn send_cached_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    cache_control: &str,
+) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+fn send_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    send_cached_response(stream, status, content_type, body, "no-store");
 }
 
 fn send_json(stream: &mut TcpStream, status: &str, val: &Value) {
@@ -500,7 +754,9 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
         ("GET", p) if p.starts_with("/assets/") => {
             let name = &p["/assets/".len()..];
             match resolve_asset_bytes(&root, name) {
-                Ok(Some((bytes, mime))) => send_response(&mut stream, "200 OK", mime, &bytes),
+                Ok(Some((bytes, mime))) => {
+                    send_cached_response(&mut stream, "200 OK", mime, &bytes, "private, max-age=3600")
+                }
                 Ok(None) => send_response(&mut stream, "404 Not Found", "text/plain", b"Not found"),
                 Err(_) => send_response(&mut stream, "400 Bad Request", "text/plain", b"Bad request"),
             }
@@ -508,13 +764,31 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
         ("GET", p) if p.starts_with("/avatars/") => {
             let name = &p["/avatars/".len()..];
             match resolve_uploaded_avatar_bytes(name) {
-                Ok(Some((bytes, mime))) => send_response(&mut stream, "200 OK", mime, &bytes),
+                Ok(Some((bytes, mime))) => send_cached_response(
+                    &mut stream,
+                    "200 OK",
+                    mime,
+                    &bytes,
+                    "private, max-age=86400, immutable",
+                ),
                 Ok(None) => send_response(&mut stream, "404 Not Found", "text/plain", b"Not found"),
                 Err(_) => send_response(&mut stream, "400 Bad Request", "text/plain", b"Bad request"),
             }
         }
         ("GET", "/api/state") => {
-            let st = read_state(&root);
+            let mut st = read_state(&root);
+            let running_version = read_runtime_version(&root);
+            // 自愈：若无待退出切换的 staged 文件且 pendingUpdateVersion <= 当前运行版本，自动清空残留标记
+            if !has_pending_staged_swap(&root) && !st.pending_loader_upgrade {
+                let stale_pending = st
+                    .pending_update_version
+                    .as_deref()
+                    .map(|pv| !is_newer_version(pv, &running_version))
+                    .unwrap_or(false);
+                if stale_pending && clear_pending_update_fields(&mut st) {
+                    let _ = write_state(&root, &st);
+                }
+            }
             let is_dev_mode = st
                 .dev_repo_root
                 .as_deref()
@@ -523,10 +797,9 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             let mut update_val = serde_json::to_value(&st).unwrap_or_else(|_| json!({}));
             if let Some(obj) = update_val.as_object_mut() {
                 obj.insert("isDevMode".to_string(), json!(is_dev_mode));
+                obj.insert("runningVersion".to_string(), json!(running_version));
             }
-            let discovered = conversations_dir()
-                .map(|d| discover_local_base_models(&d))
-                .unwrap_or_default();
+            let models_summary = get_cached_models_summary(false);
             send_json(
                 &mut stream,
                 "200 OK",
@@ -534,10 +807,12 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                     "ok": true,
                     "config": read_avatar_config(),
                     "updateState": update_val,
-                    "discoveredModels": discovered,
+                    "discoveredModels": models_summary.base_models,
+                    "recentModel": models_summary.recent_model,
                     "hostIsDark": detect_host_is_dark(),
                     "systemLang": detect_system_lang(),
                     "userDataDir": user_data_dir().ok(),
+                    "asarStatus": build_asar_status_json(),
                 }),
             );
         }
@@ -545,10 +820,15 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
             let partial = parsed.as_object().cloned().unwrap_or_default();
             let toggled_enabled = partial.get("enabled").and_then(|b| b.as_bool());
+            let touched_avatars =
+                partial.contains_key("defaultAvatarFile") || partial.contains_key("modelSettings");
             match write_merged_avatar_config(&partial) {
                 Ok(next_cfg) => {
                     if let Some(en) = toggled_enabled {
                         sync_shittim_avatar_switch(en);
+                    }
+                    if touched_avatars {
+                        prune_orphan_avatar_files(&next_cfg);
                     }
                     send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg }));
                 }
@@ -596,7 +876,8 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                     .collect();
                 format!("model-{slug}-{ts}.{ext}")
             };
-            if let Err(e) = fs::write(dir.join(&file_name), &decoded) {
+            let new_file_path = dir.join(&file_name);
+            if let Err(e) = fs::write(&new_file_path, &decoded) {
                 send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() }));
                 return;
             }
@@ -604,12 +885,6 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             let mut cur = read_avatar_config();
             if let Some(obj) = cur.as_object_mut() {
                 if target_model.is_empty() {
-                    if let Some(old_file) = obj.get("defaultAvatarFile").and_then(|s| s.as_str()) {
-                        let old_clean = sanitize_avatar_file_name(old_file);
-                        if !old_clean.is_empty() && old_clean != file_name {
-                            let _ = fs::remove_file(dir.join(old_clean));
-                        }
-                    }
                     obj.insert("defaultAvatarFile".to_string(), json!(file_name));
                 } else {
                     let base_key = normalize_base_model_name(target_model);
@@ -623,20 +898,20 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                             .or_insert_with(|| json!({}))
                             .as_object_mut();
                         if let Some(entry_obj) = entry {
-                            if let Some(old_file) = entry_obj.get("avatarFile").and_then(|s| s.as_str()) {
-                                let old_clean = sanitize_avatar_file_name(old_file);
-                                if !old_clean.is_empty() && old_clean != file_name {
-                                    let _ = fs::remove_file(dir.join(old_clean));
-                                }
-                            }
                             entry_obj.insert("avatarFile".to_string(), json!(file_name));
                         }
                     }
                 }
             }
             match write_avatar_config_full(&cur) {
-                Ok(next_cfg) => send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg })),
-                Err(e) => send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() })),
+                Ok(next_cfg) => {
+                    prune_orphan_avatar_files(&next_cfg);
+                    send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg }));
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&new_file_path);
+                    send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() }));
+                }
             }
         }
         ("POST", "/api/avatars/reset") => {
@@ -660,52 +935,24 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                 }
             }
             match write_avatar_config_full(&cur) {
-                Ok(next_cfg) => send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg })),
+                Ok(next_cfg) => {
+                    prune_orphan_avatar_files(&next_cfg);
+                    send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg }));
+                }
                 Err(e) => send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() })),
             }
         }
         ("POST", "/api/models/refresh") => {
-            let discovered = conversations_dir()
-                .map(|d| discover_local_base_models(&d))
-                .unwrap_or_default();
-            send_json(&mut stream, "200 OK", &json!({ "ok": true, "discoveredModels": discovered }));
-        }
-        ("POST", "/api/models/add") => {
-            let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
-            let raw_name = parsed.get("modelName").and_then(|s| s.as_str()).unwrap_or("").trim();
-            if raw_name.is_empty() {
-                send_json(&mut stream, "400 Bad Request", &json!({ "ok": false, "error": "模型名称不能为空" }));
-                return;
-            }
-            let base_key = normalize_base_model_name(raw_name);
-            let mut cur = read_avatar_config();
-            if let Some(obj) = cur.as_object_mut() {
-                if let Some(ms) = obj.entry("modelSettings").or_insert_with(|| json!({})).as_object_mut() {
-                    let entry = ms.entry(base_key).or_insert_with(|| json!({})).as_object_mut();
-                    if let Some(e) = entry {
-                        e.insert("manual".to_string(), json!(true));
-                    }
-                }
-            }
-            match write_avatar_config_full(&cur) {
-                Ok(next_cfg) => send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg })),
-                Err(e) => send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() })),
-            }
-        }
-        ("POST", "/api/models/remove") => {
-            let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
-            let raw_name = parsed.get("modelName").and_then(|s| s.as_str()).unwrap_or("").trim();
-            let base_key = normalize_base_model_name(raw_name);
-            let mut cur = read_avatar_config();
-            if let Some(obj) = cur.as_object_mut() {
-                if let Some(ms) = obj.get_mut("modelSettings").and_then(|v| v.as_object_mut()) {
-                    ms.remove(&base_key);
-                }
-            }
-            match write_avatar_config_full(&cur) {
-                Ok(next_cfg) => send_json(&mut stream, "200 OK", &json!({ "ok": true, "config": next_cfg })),
-                Err(e) => send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() })),
-            }
+            let summary = get_cached_models_summary(true);
+            send_json(
+                &mut stream,
+                "200 OK",
+                &json!({
+                    "ok": true,
+                    "discoveredModels": summary.base_models,
+                    "recentModel": summary.recent_model,
+                }),
+            );
         }
         ("POST", "/api/update/config") => {
             let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
@@ -715,6 +962,9 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             }
             if let Some(m) = parsed.get("mirrorPrefix").and_then(|s| s.as_str()) {
                 st.mirror_prefix = m.trim().to_string();
+            }
+            if parsed.get("clearPendingUpdate").and_then(|b| b.as_bool()) == Some(true) {
+                clear_pending_update_fields(&mut st);
             }
             if let Err(e) = write_state(&root, &st) {
                 send_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "error": e.to_string() }));
@@ -732,6 +982,67 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                 send_json(&mut stream, "200 OK", &json!({ "ok": false, "error": format!("{e:#}"), "updateState": st }));
             }
         },
+        ("POST", "/api/asar/repair") => {
+            let asar_path = match detect_asar_path(None) {
+                Ok(p) if p.exists() => p,
+                Ok(p) => {
+                    send_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": false,
+                            "error": format!("未找到 Antigravity app.asar: {}", p.display()),
+                            "asarStatus": build_asar_status_json(),
+                        }),
+                    );
+                    return;
+                }
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": false,
+                            "error": format!("{e:#}"),
+                            "asarStatus": build_asar_status_json(),
+                        }),
+                    );
+                    return;
+                }
+            };
+            match patch_asar_in_place(&asar_path) {
+                Ok(report) => {
+                    invalidate_asar_status_cache();
+                    let mut st = read_state(&root);
+                    st.last_repaired_fingerprint = Some(report.sha256.clone());
+                    st.loader_version = LOADER_VERSION;
+                    st.pending_loader_upgrade = false;
+                    let _ = write_state(&root, &st);
+                    let _ = write_plugin_manifests(&root, &st.version);
+                    send_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": true,
+                            "report": report,
+                            "asarStatus": build_asar_status_json(),
+                            "updateState": st,
+                        }),
+                    );
+                }
+                Err(e) => {
+                    send_json(
+                        &mut stream,
+                        "200 OK",
+                        &json!({
+                            "ok": false,
+                            "error": format!("{e:#}"),
+                            "asarStatus": build_asar_status_json(),
+                        }),
+                    );
+                }
+            }
+        }
         ("POST", "/api/uninstall") => {
             let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
             let keep_config = parsed
@@ -740,6 +1051,7 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                 .unwrap_or(false);
             match run_uninstall(None, keep_config, |_| {}) {
                 Ok(val) => {
+                    invalidate_asar_status_cache();
                     // 若当前二进制位于插件目录内，派生独立进程等待当前 Sidecar 退出后删干净剩余 bin/
                     if val.get("selfInsidePluginDir").and_then(|v| v.as_bool()) == Some(true) {
                         if let Ok(cur_exe) = env::current_exe() {
@@ -767,6 +1079,13 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             }
         }
         ("POST", "/api/relaunch") => {
+            // 触发重启前同步清理待生效更新标记，防止运行在旧版 Loader 下重启后重复弹出更新横幅
+            if root.exists() {
+                let mut st = read_state(&root);
+                if clear_pending_update_fields(&mut st) {
+                    let _ = write_state(&root, &st);
+                }
+            }
             let req_path = root.join(".relaunch-request");
             if root.exists() {
                 let _ = fs::write(&req_path, now_millis().to_string());
@@ -823,9 +1142,9 @@ mod tests {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.write_all(req.as_bytes()).unwrap();
         stream.flush().unwrap();
-        let mut resp = String::new();
-        let _ = stream.read_to_string(&mut resp);
-        resp
+        let mut resp = Vec::new();
+        let _ = stream.read_to_end(&mut resp);
+        String::from_utf8_lossy(&resp).into_owned()
     }
 
     #[test]
@@ -838,7 +1157,16 @@ mod tests {
         fs::create_dir_all(&user_data).unwrap();
 
         fs::write(root.join("runtime").join("sidecar-panel.html"), b"<html>ok</html>").unwrap();
-        fs::write(root.join("runtime").join("assets").join("BE2.png"), b"PNGDATA").unwrap();
+        fs::write(
+            root.join("runtime").join("assets").join("DefaultAvatar_Gemini.jpg"),
+            b"\xFF\xD8\xFFfake-jpg",
+        )
+        .unwrap();
+        fs::write(
+            root.join("runtime").join("runtime-meta.json"),
+            r#"{"version":"2.1.1","loaderVersion":2}"#,
+        )
+        .unwrap();
 
         env::set_var("AG_GEMINICHAT_PLUGIN_ROOT", &root);
         env::set_var("AG_GEMINICHAT_USER_DATA_DIR", &user_data);
@@ -907,6 +1235,41 @@ mod tests {
         assert!(r5.starts_with("HTTP/1.1 200"));
         assert!(r5.contains(r#""Gemini 4 Neon""#));
 
+        // 5b. 验证孤儿头像文件回收：上传 -> 重置头像后旧文件必须立即从磁盘删除
+        let avatars_path = user_data.join("avatars");
+        let count_avatar_files = || -> usize {
+            fs::read_dir(&avatars_path)
+                .map(|rd| rd.flatten().filter(|e| e.path().is_file()).count())
+                .unwrap_or(0)
+        };
+        assert_eq!(count_avatar_files(), 1, "上传后 avatars/ 应有 1 个文件");
+        // 额外塞入一个历史遗留孤儿文件
+        fs::write(avatars_path.join("orphan-stale.png"), b"stale").unwrap();
+        assert_eq!(count_avatar_files(), 2);
+
+        let l_gc = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p_gc = l_gc.local_addr().unwrap().port();
+        let c_gc = Arc::clone(&cfg);
+        thread::spawn(move || {
+            for inc in l_gc.incoming().take(1) {
+                if let Ok(s) = inc {
+                    let cc = Arc::clone(&c_gc);
+                    thread::spawn(move || handle_client(s, cc));
+                }
+            }
+        });
+        let reset_body = r#"{"targetModel":"Gemini 4 Neon"}"#;
+        let r_reset = send_raw_http(
+            p_gc,
+            &format!(
+                "POST /api/avatars/reset HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                reset_body.len(),
+                reset_body
+            ),
+        );
+        assert!(r_reset.starts_with("HTTP/1.1 200"));
+        assert_eq!(count_avatar_files(), 0, "重置模型头像后应回收原图及所有孤儿文件");
+
         // 6. 双向联动：启用/禁用对话头像时同步更新 shittim-config.json 的 showGeminiAvatar
         let cfg_dir = base.join("gemcfg");
         let shittim_root = cfg_dir.join("plugins").join(SHITTIM_PLUGIN_ID);
@@ -955,6 +1318,147 @@ mod tests {
         let s_after_off: Value = serde_json::from_str(&fs::read_to_string(&shittim_cfg).unwrap()).unwrap();
         assert_eq!(s_after_off["showGeminiAvatar"], json!(true));
 
+        // 7. 彩蛋单开关配置合并校验（兼容忽略旧版多余字段）
+        let l3 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p3 = l3.local_addr().unwrap().port();
+        let c3 = Arc::clone(&cfg);
+        thread::spawn(move || {
+            for inc in l3.incoming().take(1) {
+                if let Ok(s) = inc {
+                    let cc = Arc::clone(&c3);
+                    thread::spawn(move || handle_client(s, cc));
+                }
+            }
+        });
+
+        let away_body = r#"{"awayEasterEgg":{"enabled":true,"preset":"meta","thresholdMinutes":15}}"#;
+        let r_away = send_raw_http(
+            p3,
+            &format!(
+                "POST /api/config HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                away_body.len(),
+                away_body
+            ),
+        );
+        assert!(r_away.starts_with("HTTP/1.1 200"));
+        assert!(r_away.contains(r#""awayEasterEgg":{"enabled":true}"#));
+
+        // 8. ASAR 引导状态探测与 /api/asar/repair 一键就地修复
+        let test_asar_path = base.join("app.asar");
+        let raw_asar = crate::asar::tests::build_test_asar(&[
+            ("package.json", br#"{"version":"2.34.0"}"# as &[u8]),
+            ("dist/main.js", b"// clean antigravity main\n"),
+        ]);
+        fs::write(&test_asar_path, &raw_asar).unwrap();
+        env::set_var("AG_GEMINICHAT_ASAR_PATH", &test_asar_path);
+
+        let l4 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p4 = l4.local_addr().unwrap().port();
+        let c4 = Arc::clone(&cfg);
+        thread::spawn(move || {
+            for inc in l4.incoming().take(2) {
+                if let Ok(s) = inc {
+                    let cc = Arc::clone(&c4);
+                    thread::spawn(move || handle_client(s, cc));
+                }
+            }
+        });
+
+        let r_state_before = send_raw_http(
+            p4,
+            "GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\n\r\n",
+        );
+        assert!(r_state_before.starts_with("HTTP/1.1 200"));
+        assert!(r_state_before.contains(r#""needsRepair":true"#));
+        assert!(r_state_before.contains(r#""patched":false"#));
+
+        let r_repair = send_raw_http(
+            p4,
+            "POST /api/asar/repair HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert!(r_repair.starts_with("HTTP/1.1 200"));
+        assert!(r_repair.contains(r#""ok":true"#));
+        assert!(r_repair.contains(r#""patched":true"#));
+        assert!(r_repair.contains(r#""needsRepair":false"#));
+
+        // 9. 验证更新防死循环闭环：同版本残留 pendingUpdateVersion 在 /api/state 自愈清空，
+        //    较高版本 pendingUpdateVersion 可通过 /api/update/config clearPendingUpdate 显式清理
+        let mut stale_st = read_state(&root);
+        stale_st.version = "2.1.1".to_string();
+        stale_st.pending_update_version = Some("2.1.1".to_string());
+        stale_st.pending_update_notes = Some("stale".to_string());
+        stale_st.pending_loader_upgrade = false;
+        write_state(&root, &stale_st).unwrap();
+
+        let l5 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p5 = l5.local_addr().unwrap().port();
+        let c5 = Arc::clone(&cfg);
+        thread::spawn(move || {
+            for inc in l5.incoming().take(4) {
+                if let Ok(s) = inc {
+                    let cc = Arc::clone(&c5);
+                    thread::spawn(move || handle_client(s, cc));
+                }
+            }
+        });
+
+        let r_healed = send_raw_http(
+            p5,
+            "GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\n\r\n",
+        );
+        assert!(r_healed.starts_with("HTTP/1.1 200"));
+        assert!(r_healed.contains(r#""runningVersion":"2.1.1""#));
+        assert!(r_healed.contains(r#""pendingUpdateVersion":null"#));
+        assert_eq!(read_state(&root).pending_update_version, None);
+
+        let mut future_st = read_state(&root);
+        future_st.pending_update_version = Some("2.2.0".to_string());
+        future_st.pending_loader_upgrade = true;
+        write_state(&root, &future_st).unwrap();
+
+        let clr_body = r#"{"clearPendingUpdate":true}"#;
+        let r_clr = send_raw_http(
+            p5,
+            &format!(
+                "POST /api/update/config HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                clr_body.len(),
+                clr_body
+            ),
+        );
+        assert!(r_clr.starts_with("HTTP/1.1 200"));
+        let st_after_clr = read_state(&root);
+        assert_eq!(st_after_clr.pending_update_version, None);
+        assert!(!st_after_clr.pending_loader_upgrade);
+
+        // 10. 验证已移除的 /api/models/add 返回 404，且旧配置中残留的 manual / 3.8 Flash / Tiered 条目自动清理
+        let r_removed_ep = send_raw_http(
+            p5,
+            "POST /api/models/add HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: 24\r\n\r\n{\"modelName\":\"Custom X\"}",
+        );
+        assert!(r_removed_ep.starts_with("HTTP/1.1 404"));
+
+        let r_asset = send_raw_http(
+            p5,
+            "GET /assets/DefaultAvatar_Gemini.jpg HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(r_asset.starts_with("HTTP/1.1 200"));
+        assert!(r_asset.contains("Cache-Control: private, max-age=3600"));
+
+        let cleaned = normalize_avatar_config(&json!({
+            "modelSettings": {
+                "Gemini 4 Neon": { "speakerName": "Neon" },
+                "Gemini 3.8 Flash": { "speakerName": "OldFlash" },
+                "Gemini 4 Hydrogen Tiered": { "speakerName": "OldTiered" },
+                "Manual Ghost": { "speakerName": "Ghost", "manual": true }
+            }
+        }));
+        let ms = cleaned["modelSettings"].as_object().unwrap();
+        assert!(ms.contains_key("Gemini 4 Neon"));
+        assert!(!ms.contains_key("Gemini 3.8 Flash"));
+        assert!(!ms.contains_key("Gemini 4 Hydrogen Tiered"));
+        assert!(!ms.contains_key("Manual Ghost"));
+
+        env::remove_var("AG_GEMINICHAT_ASAR_PATH");
         env::remove_var("AG_SHITTIM_USER_DATA_DIR");
         env::remove_var("AG_GEMINICHAT_CONFIG_DIR");
         env::remove_var("AG_GEMINICHAT_PLUGIN_ROOT");

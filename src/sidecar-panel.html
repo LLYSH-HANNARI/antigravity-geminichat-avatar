@@ -261,6 +261,25 @@
       outline: none;
     }
     .text-input:focus { border-color: var(--accent); }
+    .asar-status-badge {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      vertical-align: 1px;
+    }
+    .asar-status-badge.is-ok {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+    }
+    .asar-status-badge.is-warn {
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+    }
 
     /* 拖拽上传区域 */
     .dropzone {
@@ -296,7 +315,8 @@
     .model-toolbar {
       display: flex;
       align-items: center;
-      gap: 6px;
+      justify-content: space-between;
+      gap: 8px;
       padding: 8px 12px;
       border-bottom: 1px solid var(--card-border);
       background: var(--subtle-bg);
@@ -478,7 +498,7 @@
     <div class="header">
       <div class="header-title" data-i18n="headerTitle">对话头像设置</div>
       <div class="header-meta">
-        <span id="versionLabel">v2.0.0</span>
+        <span id="versionLabel">v2.1.1</span>
         <span id="devBadge" class="badge" style="display:none;">DEV</span>
       </div>
     </div>
@@ -488,8 +508,8 @@
       <img class="preview-avatar" id="previewAvatar" alt="Preview" />
       <div class="preview-body">
         <div class="preview-name" id="previewName">Gemini</div>
-        <div class="preview-pill" id="previewModelPill">GEMINI 4 NEON MEDIUM</div>
-        <div class="preview-msg" data-i18n="previewMsg">已启用 Discord 两栏式头像与模型标签展示</div>
+        <div class="preview-pill" id="previewModelPill">GEMINI</div>
+        <div class="preview-msg" data-i18n="previewMsg">已启用两栏式圆形头像与模型标签展示</div>
       </div>
     </div>
 
@@ -523,7 +543,7 @@
             <img class="dropzone-img" id="defaultDropImg" alt="Default Avatar" />
             <div class="dropzone-text">
               <div class="dropzone-main" data-i18n="dropMain">点击或拖放图片替换默认头像</div>
-              <div class="dropzone-sub" id="defaultAvatarSub">当前：内置默认头像 (BE2.png)</div>
+              <div class="dropzone-sub" id="defaultAvatarSub">当前：内置默认头像 (Gemini / Claude 自动匹配)</div>
             </div>
           </div>
           <div class="input-row" style="justify-content:flex-end;">
@@ -557,11 +577,24 @@
         </div>
         <div class="per-model-area" id="perModelArea">
           <div class="model-toolbar">
-            <input type="text" class="text-input" id="addModelInput" maxlength="48" data-i18n-placeholder="addModelPlaceholder" placeholder="手动添加模型名，如 Gemini 4 Neon" />
-            <button class="btn btn-sm" id="addModelBtn" data-i18n="add">添加</button>
+            <div class="row-desc" id="modelToolbarSummary" style="margin-top:0;"></div>
             <button class="btn btn-ghost btn-sm" id="refreshModelsBtn" data-i18n="refresh">刷新</button>
           </div>
           <div class="model-list" id="modelList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 彩蛋：视线之外 -->
+    <div class="section">
+      <div class="section-title" data-i18n="secAwayEgg">彩蛋</div>
+      <div class="card">
+        <div class="row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="awayEnableTitle">视线之外</div>
+            <div class="row-desc" data-i18n="awayEnableDesc">窗口沉入寂静之后，有些思念会短暂越界，又在你回眸的那一刻匆匆藏起。</div>
+          </div>
+          <button class="switch-btn is-off" id="toggleAwayEggBtn"></button>
         </div>
       </div>
     </div>
@@ -577,12 +610,26 @@
           </div>
           <button class="btn btn-sm" id="relaunchUpdateBtn" data-i18n="relaunchNow">立即重启生效</button>
         </div>
+        <div class="update-banner" id="repairRestartBanner">
+          <div class="row-info">
+            <div class="update-banner-title" data-i18n="asarRepairedBannerTitle">ASAR 引导已修复完成</div>
+            <div class="update-banner-notes" id="repairBannerNotes" data-i18n="asarRepairedBannerDesc">重启 Antigravity 后即可生效，也可稍后手动重启。</div>
+          </div>
+          <button class="btn btn-sm" id="relaunchRepairBtn" data-i18n="relaunchNow">立即重启生效</button>
+        </div>
         <div class="row">
           <div class="row-info">
-            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">v2.0.0</span></div>
+            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">v2.1.1</span></div>
             <div class="row-desc" id="updateLastCheck">上次检查：尚未检查</div>
           </div>
           <button class="btn btn-sm" id="checkUpdateBtn">检查更新</button>
+        </div>
+        <div class="row">
+          <div class="row-info">
+            <div class="row-title"><span data-i18n="asarStatusPrefix">ASAR 引导：</span><span class="asar-status-badge is-ok" id="asarStatusBadge">检测中...</span></div>
+            <div class="row-desc" id="asarStatusDesc">官方更新覆盖 app.asar 后，可一键无损重注入引导垫片</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="repairAsarBtn" data-i18n="repairAsarBtn">修复 ASAR 引导</button>
         </div>
         <div class="row">
           <div class="row-info">
@@ -665,7 +712,7 @@
         zh: {
           docTitle: "对话头像设置 // GeminiChat Avatar",
           headerTitle: "对话头像设置",
-          previewMsg: "已启用 Discord 两栏式头像与模型标签展示",
+          previewMsg: "已启用两栏式圆形头像与模型标签展示",
           secDisplay: "显示设置",
           enableTitle: "启用对话头像",
           enableDesc: "在 AI 回复左侧显示圆形头像与名称栏",
@@ -675,7 +722,7 @@
           dropTitle: "点击或拖放图片到此处",
           dropMain: "点击或拖放图片替换默认头像",
           currentCustomAvatar: "当前：自定义图片 ({file})",
-          currentDefaultAvatar: "当前：内置默认头像 (BE2.png)",
+          currentDefaultAvatar: "当前：内置默认头像 (Gemini / Claude 自动匹配)",
           pickImage: "选择图片",
           resetDefault: "恢复默认",
           globalNameTitle: "全局显示名称",
@@ -684,16 +731,17 @@
           secPerModel: "单独设置（按基础模型）",
           perModelTitle: "开启单独设置",
           perModelDesc: "自动合并相同基础模型（忽略 Low/Medium/High/XHigh），为每个模型单独配置头像和名字",
-          addModelPlaceholder: "手动添加模型名，如 Gemini 4 Neon",
-          add: "添加",
           refresh: "刷新",
-          emptyModels: "暂未扫描到模型记录，可点击「刷新」或上方手动添加模型名称。",
+          modelsCountSummary: "已自动识别 {n} 个本地模型",
+          emptyModels: "暂未扫描到可用模型记录，可点击上方「刷新」重新扫描。",
           slotTitle: "点击或拖放图片设置该模型头像",
           change: "更换",
           resetModelImg: "恢复默认图",
-          remove: "移除",
           apply: "应用",
           followGlobal: "跟随全局 ({name})",
+          secAwayEgg: "彩蛋",
+          awayEnableTitle: "视线之外",
+          awayEnableDesc: "窗口沉入寂静之后，有些思念会短暂越界，又在你回眸的那一刻匆匆藏起。",
           secUpdate: "同步更新设置",
           newVerReady: "新版本 v{ver} 已就绪",
           defaultUpdateNotes: "更新包校验通过，重启后立即生效。",
@@ -707,6 +755,23 @@
           dayAgo: "{n} 天前",
           checkUpdate: "检查更新",
           checkingUpdate: "检查中...",
+          asarStatusPrefix: "ASAR 引导：",
+          asarStatusChecking: "检测中...",
+          asarStatusOk: "已就绪 (v{ver})",
+          asarStatusMissing: "未注入 / 需修复",
+          asarStatusOutdated: "版本过旧 (v{cur}→v{exp})",
+          asarStatusNotFound: "未检测到 app.asar",
+          asarDescReady: "Antigravity {appVer} · 引导正常（官方更新后可点此一键重注入）",
+          asarDescNeedRepair: "检测到引导垫片缺失或过期，建议立即点击右侧按钮无损修复",
+          asarDescDefault: "官方更新覆盖 app.asar 后，可一键无损重注入引导垫片",
+          repairAsarBtn: "修复 ASAR 引导",
+          repairingAsarBtn: "修复中...",
+          asarRepairedBannerTitle: "ASAR 引导已修复完成",
+          asarRepairedBannerDesc: "重启 Antigravity 后即可生效，也可稍后手动重启。",
+          asarRepairedDetail: "已无损重注入（模式：{mode}），点击右侧按钮可立即重启生效。",
+          toastAsarRepaired: "ASAR 引导已修复，重启 Antigravity 后生效",
+          toastAsarRepairFailed: "修复 ASAR 引导失败",
+          toastAsarRepairReqFailed: "修复 ASAR 请求失败",
           autoUpdateTitle: "每 12 小时自动监听更新",
           autoUpdateDesc: "从 GitHub Release 自动拉取并校验更新包",
           mirrorTitle: "GitHub 镜像前缀",
@@ -742,10 +807,8 @@
           toastUploadFailed: "上传头像失败",
           toastModelAvatarReset: "已恢复 {model} 默认头像",
           toastDefaultAvatarReset: "已恢复内置默认头像",
-          toastModelRemoved: "已移除 {model}",
           toastGlobalNameSaved: "全局名称已保存",
           toastModelsRefreshed: "已刷新本地模型列表（共 {n} 个）",
-          toastModelAdded: "已添加模型",
           toastNewVerFound: "发现新版本 v{ver}，已准备就绪",
           toastUpToDate: "当前已是最新版本",
           toastCheckUpdateFailed: "检查更新失败",
@@ -758,7 +821,7 @@
         en: {
           docTitle: "Chat Avatar Settings // GeminiChat Avatar",
           headerTitle: "Chat Avatar Settings",
-          previewMsg: "Discord-style avatar & model badge enabled",
+          previewMsg: "Two-column circular avatar & model badge enabled",
           secDisplay: "Display",
           enableTitle: "Enable Chat Avatar",
           enableDesc: "Show circular avatar and name header beside AI replies",
@@ -768,7 +831,7 @@
           dropTitle: "Click or drop an image here",
           dropMain: "Click or drop image to replace default avatar",
           currentCustomAvatar: "Current: Custom image ({file})",
-          currentDefaultAvatar: "Current: Built-in default (BE2.png)",
+          currentDefaultAvatar: "Current: Built-in default (Gemini / Claude auto)",
           pickImage: "Choose Image",
           resetDefault: "Reset Default",
           globalNameTitle: "Global Display Name",
@@ -777,16 +840,17 @@
           secPerModel: "Per-Model Overrides (Base Model)",
           perModelTitle: "Enable Per-Model Overrides",
           perModelDesc: "Merge thinking levels (Low/Medium/High/XHigh) and configure avatar & name per model",
-          addModelPlaceholder: "Add model name, e.g. Gemini 4 Neon",
-          add: "Add",
           refresh: "Refresh",
-          emptyModels: "No model records found yet. Click Refresh or add one above.",
+          modelsCountSummary: "{n} local models detected",
+          emptyModels: "No active model records found yet. Click Refresh above to scan again.",
           slotTitle: "Click or drop an image to set avatar for this model",
           change: "Edit",
           resetModelImg: "Reset Image",
-          remove: "Remove",
           apply: "Apply",
           followGlobal: "Follow global ({name})",
+          secAwayEgg: "Easter Egg",
+          awayEnableTitle: "Out of Sight",
+          awayEnableDesc: "When the window falls quiet, a lingering thought may briefly cross the line—and hide away the moment you look back.",
           secUpdate: "Updates",
           newVerReady: "New version v{ver} is ready",
           defaultUpdateNotes: "Update package verified. Restart Antigravity to apply.",
@@ -800,6 +864,23 @@
           dayAgo: "{n} d ago",
           checkUpdate: "Check Updates",
           checkingUpdate: "Checking...",
+          asarStatusPrefix: "ASAR Loader: ",
+          asarStatusChecking: "Checking...",
+          asarStatusOk: "Ready (v{ver})",
+          asarStatusMissing: "Missing / Repair Needed",
+          asarStatusOutdated: "Outdated (v{cur}→v{exp})",
+          asarStatusNotFound: "app.asar Not Found",
+          asarDescReady: "Antigravity {appVer} · Loader healthy (re-inject anytime after host updates)",
+          asarDescNeedRepair: "ASAR loader hook is missing or outdated; click Repair to restore safely",
+          asarDescDefault: "Re-inject the loader shim safely after official Antigravity updates overwrite app.asar",
+          repairAsarBtn: "Repair ASAR Loader",
+          repairingAsarBtn: "Repairing...",
+          asarRepairedBannerTitle: "ASAR Loader Repaired",
+          asarRepairedBannerDesc: "Restart Antigravity to take effect, or restart later manually.",
+          asarRepairedDetail: "Re-injected safely ({mode}). Click Restart Now to apply.",
+          toastAsarRepaired: "ASAR loader repaired. Restart Antigravity to apply",
+          toastAsarRepairFailed: "Failed to repair ASAR loader",
+          toastAsarRepairReqFailed: "ASAR repair request failed",
           autoUpdateTitle: "Auto-check every 12 hours",
           autoUpdateDesc: "Fetch and verify updates from GitHub Releases in background",
           mirrorTitle: "GitHub Mirror Prefix",
@@ -835,10 +916,8 @@
           toastUploadFailed: "Failed to upload avatar",
           toastModelAvatarReset: "Reset avatar for {model}",
           toastDefaultAvatarReset: "Restored built-in default avatar",
-          toastModelRemoved: "Removed {model}",
           toastGlobalNameSaved: "Global display name saved",
           toastModelsRefreshed: "Refreshed local models ({n} found)",
-          toastModelAdded: "Model added",
           toastNewVerFound: "New version v{ver} is ready",
           toastUpToDate: "Already up to date",
           toastCheckUpdateFailed: "Update check failed",
@@ -886,20 +965,75 @@
         modelSettings: {},
       };
       let updateState = {
-        version: "2.0.0",
+        version: "2.1.1",
+        runningVersion: "2.1.1",
         autoUpdate: true,
         checkIntervalHours: 12,
         mirrorPrefix: "",
         lastCheckAt: 0,
         pendingUpdateVersion: null,
         pendingUpdateNotes: null,
+        pendingLoaderUpgrade: false,
         isDevMode: false,
       };
       let discoveredModels = [];
+      let recentModel = "";
       let hostIsDark = true;
       let isCheckingUpdate = false;
+      let isRepairingAsar = false;
+      let asarStatus = null;
+      let repairedJustNow = false;
+      let lastRepairWriteMode = "";
       let pendingUploadTarget = "";
       let toastTimer = null;
+      let clearedStalePendingOnce = false;
+      let pollTimer = null;
+
+      function isNewerVersion(remote, local) {
+        function parse(raw) {
+          const clean = String(raw || "").trim().replace(/^[vV]+/, "");
+          const core = clean.split(/[-+]/)[0] || clean;
+          const parts = core.split(".");
+          return [
+            parseInt(parts[0], 10) || 0,
+            parseInt(parts[1], 10) || 0,
+            parseInt(parts[2], 10) || 0,
+          ];
+        }
+        const r = parse(remote);
+        const l = parse(local);
+        for (let i = 0; i < 3; i += 1) {
+          if (r[i] !== l[i]) return r[i] > l[i];
+        }
+        return false;
+      }
+
+      function hasActionablePendingUpdate(st) {
+        if (!st || typeof st !== "object" || !st.pendingUpdateVersion) return false;
+        if (st.pendingLoaderUpgrade) return true;
+        const curVer = st.runningVersion || st.version || "2.1.1";
+        return isNewerVersion(st.pendingUpdateVersion, curVer);
+      }
+
+      function isClaudeModel(modelName) {
+        return /\bclaude\b|\b(sonnet|opus|haiku)\b/i.test(String(modelName || ""));
+      }
+
+      function normalizeBaseModelLocal(modelName) {
+        const raw = String(modelName || "").trim();
+        if (!raw) return "Gemini";
+        const words = raw.split(/\s+/).filter(Boolean);
+        const thinking = new Set(["low", "medium", "high", "xhigh", "minimal", "max", "default", "none"]);
+        while (words.length > 1) {
+          const clean = words[words.length - 1].replace(/^[(\[,]+|[)\],]+$/g, "").toLowerCase();
+          if (thinking.has(clean)) {
+            words.pop();
+          } else {
+            break;
+          }
+        }
+        return words.join(" ") || "Gemini";
+      }
 
       function showToast(msg) {
         const el = document.getElementById("toastEl");
@@ -909,8 +1043,12 @@
         toastTimer = setTimeout(() => el.classList.remove("visible"), 2200);
       }
 
-      function avatarSrcForFile(fileName) {
-        if (!fileName) return "/assets/BE2.png";
+      function avatarSrcForFile(fileName, fallbackModelName) {
+        if (!fileName) {
+          return isClaudeModel(fallbackModelName)
+            ? "/assets/DefaultAvatar_Claude.jpg"
+            : "/assets/DefaultAvatar_Gemini.jpg";
+        }
         const q = token ? "?token=" + encodeURIComponent(token) : "";
         return "/avatars/" + encodeURIComponent(fileName) + q;
       }
@@ -926,119 +1064,174 @@
         return t("dayAgo", { n: Math.floor(diffHour / 24) });
       }
 
+      function setImgSrcIfChanged(imgEl, nextSrc) {
+        if (!imgEl || !nextSrc) return;
+        if (imgEl.dataset.avatarSrc !== nextSrc) {
+          imgEl.dataset.avatarSrc = nextSrc;
+          imgEl.src = nextSrc;
+        }
+      }
+
+      function createModelItemNode(baseModel) {
+        const item = document.createElement("div");
+        item.className = "model-item";
+        item.dataset.model = baseModel;
+
+        const slot = document.createElement("div");
+        slot.className = "model-avatar-slot";
+        const img = document.createElement("img");
+        img.alt = baseModel;
+        const overlay = document.createElement("div");
+        overlay.className = "model-avatar-overlay";
+        slot.appendChild(img);
+        slot.appendChild(overlay);
+
+        slot.addEventListener("click", () => triggerFilePicker(baseModel));
+        bindDropEvents(item, (file) => uploadAvatarFile(file, baseModel), item);
+
+        const fields = document.createElement("div");
+        fields.className = "model-fields";
+
+        const headerLine = document.createElement("div");
+        headerLine.className = "model-header-line";
+        const label = document.createElement("div");
+        label.className = "model-label";
+        label.textContent = baseModel;
+        const actions = document.createElement("div");
+        actions.className = "model-actions";
+
+        const resetBtn = document.createElement("button");
+        resetBtn.className = "btn btn-ghost btn-sm";
+        resetBtn.style.display = "none";
+        resetBtn.addEventListener("click", () => resetAvatar(baseModel));
+        actions.appendChild(resetBtn);
+
+        headerLine.appendChild(label);
+        headerLine.appendChild(actions);
+
+        const inputRow = document.createElement("div");
+        inputRow.className = "input-row";
+        const nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.className = "text-input";
+        nameInput.maxLength = 32;
+
+        const saveBtn = document.createElement("button");
+        saveBtn.className = "btn btn-ghost btn-sm";
+        const commitModelName = () => {
+          const nextVal = nameInput.value.trim();
+          const nextSettings = Object.assign({}, config.modelSettings || {});
+          const curEntry = Object.assign({}, nextSettings[baseModel] || {});
+          if (nextVal) {
+            curEntry.speakerName = nextVal;
+          } else {
+            delete curEntry.speakerName;
+          }
+          if (curEntry.speakerName || curEntry.avatarFile) {
+            nextSettings[baseModel] = curEntry;
+          } else {
+            delete nextSettings[baseModel];
+          }
+          void pushConfig({ modelSettings: nextSettings });
+          showToast(t("toastModelNameSaved", { model: baseModel }));
+        };
+        saveBtn.addEventListener("click", commitModelName);
+        nameInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") commitModelName();
+        });
+
+        inputRow.appendChild(nameInput);
+        inputRow.appendChild(saveBtn);
+
+        fields.appendChild(headerLine);
+        fields.appendChild(inputRow);
+
+        item.appendChild(slot);
+        item.appendChild(fields);
+
+        item._refs = { slot, img, overlay, resetBtn, nameInput, saveBtn };
+        return item;
+      }
+
       function renderModelList() {
         const listEl = document.getElementById("modelList");
-        listEl.innerHTML = "";
-        const mergedSet = new Set(discoveredModels);
+        const summaryEl = document.getElementById("modelToolbarSummary");
         const settings = config.modelSettings || {};
-        Object.keys(settings).forEach((m) => mergedSet.add(m));
-        const models = Array.from(mergedSet).sort((a, b) => a.localeCompare(b));
+        const models = Array.from(new Set(discoveredModels)).sort((a, b) => a.localeCompare(b));
+
+        if (summaryEl) {
+          summaryEl.textContent = t("modelsCountSummary", { n: models.length });
+        }
 
         if (models.length === 0) {
-          const empty = document.createElement("div");
-          empty.className = "row-desc";
-          empty.style.padding = "12px";
-          empty.textContent = t("emptyModels");
-          listEl.appendChild(empty);
+          if (!listEl.firstElementChild || !listEl.firstElementChild.classList.contains("model-empty-hint") || listEl.children.length !== 1) {
+            listEl.innerHTML = "";
+            const empty = document.createElement("div");
+            empty.className = "row-desc model-empty-hint";
+            empty.style.padding = "12px";
+            listEl.appendChild(empty);
+          }
+          listEl.firstElementChild.textContent = t("emptyModels");
           return;
         }
 
-        models.forEach((baseModel) => {
+        const existingMap = new Map();
+        Array.from(listEl.children).forEach((child) => {
+          if (child.dataset && child.dataset.model) {
+            existingMap.set(child.dataset.model, child);
+          } else {
+            listEl.removeChild(child);
+          }
+        });
+
+        const nextSet = new Set(models);
+        existingMap.forEach((node, key) => {
+          if (!nextSet.has(key)) {
+            listEl.removeChild(node);
+            existingMap.delete(key);
+          }
+        });
+
+        const globalName = (config.speakerName || "Gemini").trim() || "Gemini";
+        models.forEach((baseModel, idx) => {
           const entry = settings[baseModel] || {};
-          const item = document.createElement("div");
-          item.className = "model-item";
-
-          const slot = document.createElement("div");
-          slot.className = "model-avatar-slot";
-          slot.title = t("slotTitle");
-          const img = document.createElement("img");
-          img.src = entry.avatarFile ? avatarSrcForFile(entry.avatarFile) : avatarSrcForFile(config.defaultAvatarFile);
-          img.alt = baseModel;
-          const overlay = document.createElement("div");
-          overlay.className = "model-avatar-overlay";
-          overlay.textContent = t("change");
-          slot.appendChild(img);
-          slot.appendChild(overlay);
-
-          slot.addEventListener("click", () => triggerFilePicker(baseModel));
-          bindDropEvents(item, (file) => uploadAvatarFile(file, baseModel), item);
-
-          const fields = document.createElement("div");
-          fields.className = "model-fields";
-
-          const headerLine = document.createElement("div");
-          headerLine.className = "model-header-line";
-          const label = document.createElement("div");
-          label.className = "model-label";
-          label.textContent = baseModel;
-          const actions = document.createElement("div");
-          actions.className = "model-actions";
-
-          if (entry.avatarFile) {
-            const resetBtn = document.createElement("button");
-            resetBtn.className = "btn btn-ghost btn-sm";
-            resetBtn.textContent = t("resetModelImg");
-            resetBtn.addEventListener("click", () => resetAvatar(baseModel));
-            actions.appendChild(resetBtn);
+          let item = existingMap.get(baseModel);
+          if (!item) {
+            item = createModelItemNode(baseModel);
+            existingMap.set(baseModel, item);
           }
 
-          if (entry.manual) {
-            const delBtn = document.createElement("button");
-            delBtn.className = "btn btn-ghost btn-sm";
-            delBtn.textContent = t("remove");
-            delBtn.addEventListener("click", () => removeCustomModel(baseModel));
-            actions.appendChild(delBtn);
-          }
-
-          headerLine.appendChild(label);
-          headerLine.appendChild(actions);
-
-          const inputRow = document.createElement("div");
-          inputRow.className = "input-row";
-          const nameInput = document.createElement("input");
-          nameInput.type = "text";
-          nameInput.className = "text-input";
-          nameInput.maxLength = 32;
-          nameInput.placeholder = t("followGlobal", { name: config.speakerName || "Gemini" });
-          nameInput.value = entry.speakerName || "";
-
-          const saveBtn = document.createElement("button");
-          saveBtn.className = "btn btn-ghost btn-sm";
-          saveBtn.textContent = t("apply");
-          const commitModelName = () => {
-            const nextVal = nameInput.value.trim();
-            const nextSettings = Object.assign({}, config.modelSettings || {});
-            const curEntry = Object.assign({}, nextSettings[baseModel] || {});
-            if (nextVal) {
-              curEntry.speakerName = nextVal;
-            } else {
-              delete curEntry.speakerName;
+          const refs = item._refs;
+          refs.slot.title = t("slotTitle");
+          refs.overlay.textContent = t("change");
+          refs.resetBtn.textContent = t("resetModelImg");
+          refs.resetBtn.style.display = entry.avatarFile ? "" : "none";
+          refs.saveBtn.textContent = t("apply");
+          refs.nameInput.placeholder = t("followGlobal", { name: globalName });
+          if (document.activeElement !== refs.nameInput) {
+            const nextInputVal = entry.speakerName || "";
+            if (refs.nameInput.value !== nextInputVal) {
+              refs.nameInput.value = nextInputVal;
             }
-            nextSettings[baseModel] = curEntry;
-            void pushConfig({ modelSettings: nextSettings });
-            showToast(t("toastModelNameSaved", { model: baseModel }));
-          };
-          saveBtn.addEventListener("click", commitModelName);
-          nameInput.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") commitModelName();
-          });
+          }
 
-          inputRow.appendChild(nameInput);
-          inputRow.appendChild(saveBtn);
+          const targetSrc = entry.avatarFile
+            ? avatarSrcForFile(entry.avatarFile, baseModel)
+            : avatarSrcForFile(config.defaultAvatarFile, baseModel);
+          setImgSrcIfChanged(refs.img, targetSrc);
 
-          fields.appendChild(headerLine);
-          fields.appendChild(inputRow);
-
-          item.appendChild(slot);
-          item.appendChild(fields);
-          listEl.appendChild(item);
+          // 仅在顺序变化或新节点插入时操作 DOM，避免无谓重排导致头像重载闪烁
+          const currentAtIdx = listEl.children[idx];
+          if (currentAtIdx !== item) {
+            listEl.insertBefore(item, currentAtIdx || null);
+          }
         });
       }
 
       function renderAll() {
         document.documentElement.setAttribute("data-theme", hostIsDark ? "dark" : "light");
 
-        const ver = updateState.version || "2.0.0";
+        const ver = updateState.version || "2.1.1";
         document.getElementById("versionLabel").textContent = "v" + ver;
         document.getElementById("updateCurVer").textContent = "v" + ver;
         document.getElementById("devBadge").style.display = updateState.isDevMode ? "inline-block" : "none";
@@ -1053,16 +1246,32 @@
         toggleModelNameBtn.textContent = showModel ? t("shown") : t("hidden");
         toggleModelNameBtn.classList.toggle("is-off", !showModel);
 
-        const defaultSrc = avatarSrcForFile(config.defaultAvatarFile);
+        const previewModelDisplay = recentModel || discoveredModels[0] || "Gemini";
+        const previewBaseModel = normalizeBaseModelLocal(previewModelDisplay);
+        const perModelEntry =
+          config.perModelEnabled && config.modelSettings && config.modelSettings[previewBaseModel]
+            ? config.modelSettings[previewBaseModel]
+            : null;
+        const previewAvatarSrc = perModelEntry && perModelEntry.avatarFile
+          ? avatarSrcForFile(perModelEntry.avatarFile, previewBaseModel)
+          : avatarSrcForFile(config.defaultAvatarFile, previewBaseModel);
+        const defaultSrc = avatarSrcForFile(config.defaultAvatarFile, "Gemini");
+
         const previewImg = document.getElementById("previewAvatar");
-        previewImg.src = defaultSrc;
+        setImgSrcIfChanged(previewImg, previewAvatarSrc);
         previewImg.classList.toggle("is-disabled", !isOn);
 
         const gName = (config.speakerName || "Gemini").trim() || "Gemini";
-        document.getElementById("previewName").textContent = gName;
-        document.getElementById("previewModelPill").classList.toggle("is-hidden", !showModel);
+        const previewNameText =
+          perModelEntry && typeof perModelEntry.speakerName === "string" && perModelEntry.speakerName.trim()
+            ? perModelEntry.speakerName.trim()
+            : gName;
+        document.getElementById("previewName").textContent = previewNameText;
+        const previewPill = document.getElementById("previewModelPill");
+        previewPill.textContent = previewModelDisplay;
+        previewPill.classList.toggle("is-hidden", !showModel);
 
-        document.getElementById("defaultDropImg").src = defaultSrc;
+        setImgSrcIfChanged(document.getElementById("defaultDropImg"), defaultSrc);
         document.getElementById("defaultAvatarSub").textContent = config.defaultAvatarFile
           ? t("currentCustomAvatar", { file: config.defaultAvatarFile })
           : t("currentDefaultAvatar");
@@ -1082,18 +1291,65 @@
           renderModelList();
         }
 
+        const awayOn = Boolean(config && config.awayEasterEgg && config.awayEasterEgg.enabled);
+        const toggleAwayBtn = document.getElementById("toggleAwayEggBtn");
+        toggleAwayBtn.textContent = awayOn ? t("on") : t("off");
+        toggleAwayBtn.classList.toggle("is-off", !awayOn);
+
         const banner = document.getElementById("updateBanner");
-        const pendingVer = updateState.pendingUpdateVersion;
-        banner.classList.toggle("visible", Boolean(pendingVer));
-        if (pendingVer) {
-          document.getElementById("updateBannerTitle").textContent = t("newVerReady", { ver: pendingVer });
+        const actionablePending = hasActionablePendingUpdate(updateState);
+        banner.classList.toggle("visible", actionablePending);
+        if (actionablePending) {
+          document.getElementById("updateBannerTitle").textContent = t("newVerReady", { ver: updateState.pendingUpdateVersion });
           document.getElementById("updateBannerNotes").textContent = updateState.pendingUpdateNotes || t("defaultUpdateNotes");
+        } else if (updateState.pendingUpdateVersion && !clearedStalePendingOnce) {
+          clearedStalePendingOnce = true;
+          void apiFetch("/api/update/config", {
+            method: "POST",
+            body: JSON.stringify({ clearPendingUpdate: true }),
+          }).catch(() => {});
         }
         document.getElementById("updateLastCheck").textContent = t("lastCheckPrefix") + formatCheckTime(updateState.lastCheckAt);
 
         const checkBtn = document.getElementById("checkUpdateBtn");
         checkBtn.disabled = isCheckingUpdate;
         checkBtn.textContent = isCheckingUpdate ? t("checkingUpdate") : t("checkUpdate");
+
+        const repairBanner = document.getElementById("repairRestartBanner");
+        repairBanner.classList.toggle("visible", repairedJustNow);
+        if (repairedJustNow && lastRepairWriteMode) {
+          document.getElementById("repairBannerNotes").textContent = t("asarRepairedDetail", { mode: lastRepairWriteMode });
+        }
+
+        const asarBadge = document.getElementById("asarStatusBadge");
+        const asarDesc = document.getElementById("asarStatusDesc");
+        const repairBtn = document.getElementById("repairAsarBtn");
+        if (!asarStatus) {
+          asarBadge.textContent = t("asarStatusChecking");
+          asarBadge.className = "asar-status-badge is-ok";
+          asarDesc.textContent = t("asarDescDefault");
+          repairBtn.className = "btn btn-ghost btn-sm";
+        } else if (!asarStatus.exists) {
+          asarBadge.textContent = t("asarStatusNotFound");
+          asarBadge.className = "asar-status-badge is-warn";
+          asarDesc.textContent = asarStatus.error || t("asarDescDefault");
+          repairBtn.className = "btn btn-ghost btn-sm";
+        } else if (asarStatus.needsRepair) {
+          const isOutdated = asarStatus.patched && asarStatus.loaderVersion != null;
+          asarBadge.textContent = isOutdated
+            ? t("asarStatusOutdated", { cur: asarStatus.loaderVersion, exp: asarStatus.expectedLoaderVersion || 1 })
+            : t("asarStatusMissing");
+          asarBadge.className = "asar-status-badge is-warn";
+          asarDesc.textContent = asarStatus.error || t("asarDescNeedRepair");
+          repairBtn.className = "btn btn-sm";
+        } else {
+          asarBadge.textContent = t("asarStatusOk", { ver: asarStatus.loaderVersion || asarStatus.expectedLoaderVersion || 1 });
+          asarBadge.className = "asar-status-badge is-ok";
+          asarDesc.textContent = t("asarDescReady", { appVer: asarStatus.appVersion || "2.x" });
+          repairBtn.className = "btn btn-ghost btn-sm";
+        }
+        repairBtn.disabled = isRepairingAsar;
+        repairBtn.textContent = isRepairingAsar ? t("repairingAsarBtn") : t("repairAsarBtn");
 
         const autoOn = updateState.autoUpdate !== false;
         const autoBtn = document.getElementById("toggleAutoUpdateBtn");
@@ -1121,7 +1377,9 @@
             if (data.config) config = data.config;
             if (data.updateState) updateState = data.updateState;
             if (Array.isArray(data.discoveredModels)) discoveredModels = data.discoveredModels;
+            if (typeof data.recentModel === "string") recentModel = data.recentModel;
             if (typeof data.hostIsDark === "boolean") hostIsDark = data.hostIsDark;
+            if (data.asarStatus && typeof data.asarStatus === "object") asarStatus = data.asarStatus;
             renderAll();
           }
         } catch (_) {}
@@ -1203,21 +1461,6 @@
         } catch (_) {}
       }
 
-      async function removeCustomModel(baseModel) {
-        try {
-          const res = await apiFetch("/api/models/remove", {
-            method: "POST",
-            body: JSON.stringify({ modelName: baseModel }),
-          });
-          const data = await res.json();
-          if (data && data.ok && data.config) {
-            config = data.config;
-            renderAll();
-            showToast(t("toastModelRemoved", { model: baseModel }));
-          }
-        } catch (_) {}
-      }
-
       function bindDropEvents(dropEl, onFile, highlightEl) {
         const hl = highlightEl || dropEl;
         dropEl.addEventListener("dragover", (e) => {
@@ -1271,33 +1514,16 @@
           const data = await res.json();
           if (data && data.ok && Array.isArray(data.discoveredModels)) {
             discoveredModels = data.discoveredModels;
+            if (typeof data.recentModel === "string") recentModel = data.recentModel;
             renderAll();
             showToast(t("toastModelsRefreshed", { n: discoveredModels.length }));
           }
         } catch (_) {}
       });
 
-      const addCustomModel = async () => {
-        const input = document.getElementById("addModelInput");
-        const name = input.value.trim();
-        if (!name) return;
-        try {
-          const res = await apiFetch("/api/models/add", {
-            method: "POST",
-            body: JSON.stringify({ modelName: name }),
-          });
-          const data = await res.json();
-          if (data && data.ok && data.config) {
-            config = data.config;
-            input.value = "";
-            renderAll();
-            showToast(t("toastModelAdded"));
-          }
-        } catch (_) {}
-      };
-      document.getElementById("addModelBtn").addEventListener("click", addCustomModel);
-      document.getElementById("addModelInput").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") void addCustomModel();
+      document.getElementById("toggleAwayEggBtn").addEventListener("click", () => {
+        const curOn = Boolean(config && config.awayEasterEgg && config.awayEasterEgg.enabled);
+        void pushConfig({ awayEasterEgg: { enabled: !curOn } });
       });
 
       document.getElementById("checkUpdateBtn").addEventListener("click", async () => {
@@ -1358,12 +1584,41 @@
 
       const triggerRelaunch = async () => {
         try {
+          updateState.pendingUpdateVersion = null;
+          updateState.pendingUpdateNotes = null;
+          updateState.pendingLoaderUpgrade = false;
+          renderAll();
           await apiFetch("/api/relaunch", { method: "POST", body: "{}" });
           showToast(t("toastRelaunching"));
         } catch (_) {}
       };
       document.getElementById("relaunchUpdateBtn").addEventListener("click", triggerRelaunch);
+      document.getElementById("relaunchRepairBtn").addEventListener("click", triggerRelaunch);
       document.getElementById("relaunchAfterUninstallBtn").addEventListener("click", triggerRelaunch);
+
+      document.getElementById("repairAsarBtn").addEventListener("click", async () => {
+        if (isRepairingAsar) return;
+        isRepairingAsar = true;
+        renderAll();
+        try {
+          const res = await apiFetch("/api/asar/repair", { method: "POST", body: "{}" });
+          const data = await res.json();
+          if (data && data.asarStatus) asarStatus = data.asarStatus;
+          if (data && data.updateState) updateState = data.updateState;
+          if (data && data.ok) {
+            repairedJustNow = true;
+            lastRepairWriteMode = (data.report && data.report.writeMode) || "direct";
+            showToast(t("toastAsarRepaired"));
+          } else {
+            showToast((data && data.error) || t("toastAsarRepairFailed"));
+          }
+        } catch (_) {
+          showToast(t("toastAsarRepairReqFailed"));
+        } finally {
+          isRepairingAsar = false;
+          renderAll();
+        }
+      });
 
       const uninstallModal = document.getElementById("uninstallModal");
       document.getElementById("openUninstallBtn").addEventListener("click", () => {
@@ -1385,6 +1640,10 @@
           const data = await res.json();
           uninstallModal.classList.remove("visible");
           if (data && data.ok) {
+            if (pollTimer) {
+              clearInterval(pollTimer);
+              pollTimer = null;
+            }
             document.getElementById("mainView").style.display = "none";
             document.getElementById("uninstalledBox").classList.add("visible");
             const restored = Array.isArray(data.restoredFiles) && data.restoredFiles.length > 0
@@ -1407,12 +1666,23 @@
       applyStaticI18n();
       renderAll();
       void fetchState();
-      setInterval(() => {
+      pollTimer = setInterval(() => {
+        if (document.hidden) return;
         const activeTag = document.activeElement && document.activeElement.tagName;
-        if (activeTag !== "INPUT" && document.getElementById("mainView").style.display !== "none") {
+        if (
+          activeTag !== "INPUT" &&
+          activeTag !== "TEXTAREA" &&
+          activeTag !== "SELECT" &&
+          document.getElementById("mainView").style.display !== "none"
+        ) {
           void fetchState();
         }
       }, 3500);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && document.getElementById("mainView").style.display !== "none") {
+          void fetchState();
+        }
+      });
     })();
   </script>
 </body>

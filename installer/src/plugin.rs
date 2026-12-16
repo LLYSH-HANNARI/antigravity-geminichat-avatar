@@ -12,7 +12,7 @@ use zip::ZipArchive;
 
 /// 编译期内嵌的离线运行时包（构建时由 package-runtime.mjs 生成）
 pub const EMBEDDED_RUNTIME_ZIP: &[u8] = include_bytes!(env!("GEMINICHAT_RUNTIME_ZIP_PATH"));
-pub const DEFAULT_VERSION: &str = "2.0.0";
+pub const DEFAULT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/LLYSH-HANNARI/antigravity-geminichat-avatar";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,9 +62,44 @@ pub fn read_state(plugin_root: &Path) -> PluginState {
 pub fn write_state(plugin_root: &Path, state: &PluginState) -> Result<()> {
     fs::create_dir_all(plugin_root)?;
     let state_path = plugin_root.join("state.json");
+    let tmp_path = plugin_root.join("state.json.tmp");
     let json = serde_json::to_string_pretty(state)?;
-    fs::write(state_path, json)?;
+    fs::write(&tmp_path, &json)?;
+    if fs::rename(&tmp_path, &state_path).is_err() {
+        fs::write(&state_path, &json)?;
+        let _ = fs::remove_file(&tmp_path);
+    }
     Ok(())
+}
+
+/// 清理 state.json 中已失效或已触发重启的待生效更新标记，返回是否发生了状态变更
+pub fn clear_pending_update_fields(state: &mut PluginState) -> bool {
+    if state.pending_update_version.is_none()
+        && state.pending_update_notes.is_none()
+        && !state.pending_loader_upgrade
+    {
+        return false;
+    }
+    state.pending_update_version = None;
+    state.pending_update_notes = None;
+    state.pending_loader_upgrade = false;
+    true
+}
+
+/// 读取当前磁盘 runtime 实际部署的版本（优先 runtime-meta.json，回退内置版本）
+pub fn read_runtime_version(plugin_root: &Path) -> String {
+    let meta_path = plugin_root.join("runtime").join("runtime-meta.json");
+    if let Ok(raw) = fs::read_to_string(meta_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(ver) = val.get("version").and_then(|v| v.as_str()) {
+                let trimmed = ver.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    DEFAULT_VERSION.to_string()
 }
 
 fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -149,12 +184,16 @@ pub fn extract_runtime_zip_atomic(zip_bytes: &[u8], plugin_root: &Path) -> Resul
         let _ = fs::remove_dir_all(&staging_dir);
     }
 
-    // 同步插件页图标至 assets/logo.png
-    let icon_src = runtime_dir.join("assets").join("BE2.png");
+    // 同步插件页图标至 assets/logo.jpg（使用 Gemini 默认头像），并清理旧版 logo.png
+    let icon_src = runtime_dir.join("assets").join("DefaultAvatar_Gemini.jpg");
     if icon_src.exists() {
         let plugin_assets = plugin_root.join("assets");
         fs::create_dir_all(&plugin_assets)?;
-        let _ = fs::copy(&icon_src, plugin_assets.join("logo.png"));
+        let _ = fs::copy(&icon_src, plugin_assets.join("logo.jpg"));
+        let legacy_logo = plugin_assets.join("logo.png");
+        if legacy_logo.exists() {
+            let _ = fs::remove_file(legacy_logo);
+        }
     }
 
     Ok(())
@@ -212,9 +251,9 @@ pub fn write_plugin_manifests(plugin_root: &Path, version: &str) -> Result<()> {
     let plugin_json = serde_json::json!({
         "name": PLUGIN_ID,
         "displayName": "对话头像 (GeminiChat Avatar)",
-        "description": "Antigravity 2.0 对话流 Discord 圆形头像、按模型单独配置、会话名字固化、Sidecar 面板与自动更新插件",
+        "description": "Antigravity 2.0 对话流两栏式圆形头像、按模型单独配置、会话名字固化、Sidecar 面板与自动更新插件",
         "version": version,
-        "logo": "assets/logo.png",
+        "logo": "assets/logo.jpg",
         "homepage": REPO_URL,
         "repository": {
             "type": "git",

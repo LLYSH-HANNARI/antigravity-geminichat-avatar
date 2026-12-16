@@ -1,15 +1,16 @@
 /* __AG_GEMINICHAT_AVATAR_LOADER_START__ */
-/* __AG_GEMINICHAT_LOADER_VERSION=1__ */
+/* __AG_GEMINICHAT_LOADER_VERSION=2__ */
 "use strict";
 
 /**
- * Antigravity 2.0 对话头像插件（GeminiChat Avatar）极简 ASAR 引导垫片
+ * Antigravity 2.0 对话头像插件（GeminiChat Avatar）极简 ASAR 引导垫片 (Loader v2)
  *
  * 职责：
  * 1. 联动 ~/.gemini/config/config.json 插件开关与 ~/.gemini/config/plugins/antigravity-geminichat-avatar 目录状态，
  *    禁用或卸载删目录后立即静默退出，绝不干扰官方原版与其他插件；
  * 2. 按优先级加载外置运行时：--dev 本地仓库 -> runtime/geminiChatAvatar.js -> backup/geminiChatAvatar.js（Crash Guard）；
- * 3. 维护 12 小时自动检查 GitHub Release 更新调度、Electron 原生系统通知（点击立即重启）、deferred-swap 与官方更新纯内存接力监听。
+ * 3. 维护 12 小时自动检查 GitHub Release 更新调度、去重后的 Electron 原生系统通知、deferred-swap 与官方更新纯内存接力监听；
+ * 4. 冷启动与触发重启前自动清理已生效的 pendingUpdateVersion / pendingUpdateNotes / pendingLoaderUpgrade，防止弹窗死循环。
  */
 
 const fs = require("fs");
@@ -21,14 +22,15 @@ const electronMod = require("electron");
 const { app, Notification } = electronMod;
 
 const PLUGIN_ID = "antigravity-geminichat-avatar";
-const LOADER_VERSION = 1;
+const LOADER_VERSION = 2;
+const DEFAULT_VERSION = "2.1.1";
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const INITIAL_UPDATE_CHECK_DELAY_MS = 9000;
 
-const updateListeners = new Set();
 let cachedRuntimeMod = null;
 let cachedRuntimeActive = false;
 let checkInFlight = null;
+let lastNotifiedVersion = "";
 
 /**
  * 获取配置根目录（~/.gemini/config 或 AG_GEMINICHAT_CONFIG_DIR 测试覆盖）
@@ -65,11 +67,51 @@ function getStatePath() {
 }
 
 /**
+ * 语义化版本严格比较：仅当 remote 严格高于 local 时返回 true
+ */
+function isNewerVersion(remote, local) {
+  function parse(raw) {
+    const clean = String(raw || "").trim().replace(/^[vV]+/, "");
+    const core = clean.split(/[-+]/)[0] || clean;
+    const parts = core.split(".");
+    return [
+      parseInt(parts[0], 10) || 0,
+      parseInt(parts[1], 10) || 0,
+      parseInt(parts[2], 10) || 0,
+    ];
+  }
+  const r = parse(remote);
+  const l = parse(local);
+  for (let i = 0; i < 3; i += 1) {
+    if (r[i] !== l[i]) return r[i] > l[i];
+  }
+  return false;
+}
+
+/**
+ * 读取当前磁盘 runtime-meta.json 的实际运行版本号
+ */
+function readRunningRuntimeVersion() {
+  try {
+    const metaPath = path.join(getPluginRoot(), "runtime", "runtime-meta.json");
+    if (fs.existsSync(metaPath)) {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      if (parsed && typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    }
+  } catch (_) {
+    // Fallback below
+  }
+  return DEFAULT_VERSION;
+}
+
+/**
  * 安全读取插件状态 state.json
  */
 function readStateSafe() {
   const fallback = {
-    version: "2.0.0",
+    version: DEFAULT_VERSION,
     loaderVersion: LOADER_VERSION,
     autoUpdate: true,
     checkIntervalHours: 12,
@@ -80,7 +122,6 @@ function readStateSafe() {
     pendingLoaderUpgrade: false,
     devRepoRoot: null,
     isDevMode: false,
-    canRelaunch: true,
   };
   try {
     const statePath = getStatePath();
@@ -93,7 +134,7 @@ function readStateSafe() {
         ? parsed.devRepoRoot.trim()
         : null;
     return {
-      version: typeof parsed.version === "string" && parsed.version ? parsed.version : "2.0.0",
+      version: typeof parsed.version === "string" && parsed.version ? parsed.version : DEFAULT_VERSION,
       loaderVersion: Number(parsed.loaderVersion || LOADER_VERSION),
       autoUpdate: parsed.autoUpdate !== false,
       checkIntervalHours: Number(parsed.checkIntervalHours || 12),
@@ -104,10 +145,75 @@ function readStateSafe() {
       pendingLoaderUpgrade: Boolean(parsed.pendingLoaderUpgrade),
       devRepoRoot,
       isDevMode: Boolean(devRepoRoot),
-      canRelaunch: true,
     };
   } catch (_) {
     return fallback;
+  }
+}
+
+/**
+ * 原子局部更新 state.json（仅覆写明确传入字段，保留其余字段）
+ */
+function writeStatePatchSafe(patch) {
+  try {
+    const statePath = getStatePath();
+    if (!fs.existsSync(statePath)) {
+      return;
+    }
+    const rawObj = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    if (!rawObj || typeof rawObj !== "object") {
+      return;
+    }
+    if (patch && patch.clearPendingUpdate) {
+      rawObj.pendingUpdateVersion = null;
+      rawObj.pendingUpdateNotes = null;
+      rawObj.pendingLoaderUpgrade = false;
+    }
+    const nextText = JSON.stringify(rawObj, null, 2) + "\n";
+    const tmpPath = `${statePath}.tmp`;
+    fs.writeFileSync(tmpPath, nextText, "utf8");
+    try {
+      fs.renameSync(tmpPath, statePath);
+    } catch (_) {
+      fs.writeFileSync(statePath, nextText, "utf8");
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch (_) {}
+    }
+  } catch (_) {
+    // Ignore write failure
+  }
+}
+
+/**
+ * 清理已生效或已触发重启的待生效更新标记，阻断重启后重复弹窗
+ */
+function clearPendingUpdateStateSafe() {
+  try {
+    const cur = readStateSafe();
+    if (!cur.pendingUpdateVersion && !cur.pendingUpdateNotes && !cur.pendingLoaderUpgrade) {
+      return;
+    }
+    writeStatePatchSafe({ clearPendingUpdate: true });
+  } catch (_) {
+    // Ignore cleanup errors
+  }
+}
+
+/**
+ * 判断磁盘是否存在尚未退出切换的 staged ASAR 或新版引擎二进制
+ */
+function hasPendingStagedSwap() {
+  try {
+    const resourcesDir = process.resourcesPath || "";
+    const asarPath = resourcesDir ? path.join(resourcesDir, "app.asar") : "";
+    const stagedAsar = asarPath ? `${asarPath}.geminichat-staged` : "";
+    const newBinPath = `${getBinaryPath()}.new`;
+    return Boolean(
+      (stagedAsar && fs.existsSync(stagedAsar)) || (newBinPath && fs.existsSync(newBinPath))
+    );
+  } catch (_) {
+    return false;
   }
 }
 
@@ -165,25 +271,20 @@ function runEngine(args) {
   });
 }
 
-function emitUpdateEvent(payload) {
-  for (const listener of updateListeners) {
-    try {
-      listener(payload);
-    } catch (_) {
-      // Ignore listener errors
-    }
-  }
-}
-
 /**
- * 弹出 Antigravity 原生系统通知，点击后立即重启生效
+ * 弹出 Antigravity 原生系统通知，点击后立即重启生效（同版本去重）
  * @param {string} version
  */
 function showNativeUpdateNotification(version) {
   try {
+    const verStr = String(version || "").trim();
+    if (!verStr || lastNotifiedVersion === verStr) {
+      return;
+    }
     if (typeof Notification !== "function" || (Notification.isSupported && !Notification.isSupported())) {
       return;
     }
+    lastNotifiedVersion = verStr;
     const rawLocale =
       (app && typeof app.getLocale === "function"
         ? app.getLocale()
@@ -191,8 +292,8 @@ function showNativeUpdateNotification(version) {
     const isZh = String(rawLocale).toLowerCase().startsWith("zh");
     const notif = new Notification({
       title: isZh
-        ? `对话头像插件已更新至 v${version}`
-        : `GeminiChat Avatar updated to v${version}`,
+        ? `对话头像插件已更新至 v${verStr}`
+        : `GeminiChat Avatar updated to v${verStr}`,
       body: isZh
         ? "新版本已下载校验就绪，点击立即重启 Antigravity 生效。"
         : "New version verified and ready. Click to restart Antigravity.",
@@ -207,10 +308,13 @@ function showNativeUpdateNotification(version) {
 }
 
 /**
- * 重启 Antigravity 生效（如存在 staged ASAR 或新版二进制则通过 deferred-swap 完成原子替换后拉起）
+ * 重启 Antigravity 生效（重启前清理待生效标记；若存在 staged ASAR 或新版二进制则走 deferred-swap 原子切换）
  */
 function triggerRelaunch() {
   try {
+    // 触发重启前先清理 pendingUpdateVersion，防止重启加载新版后重复弹出就绪提示
+    clearPendingUpdateStateSafe();
+
     const resourcesDir = process.resourcesPath || "";
     const asarPath = resourcesDir ? path.join(resourcesDir, "app.asar") : "";
     const stagedAsar = asarPath ? `${asarPath}.geminichat-staged` : "";
@@ -317,11 +421,6 @@ function hookOfficialUpdaterInMemory() {
         spawnWatchRelay();
         return origQuitAndInstall(...args);
       };
-      if (typeof autoUpdater.on === "function") {
-        autoUpdater.on("update-downloaded", () => {
-          // 预备好监听器（真正写入将在 quitAndInstall 时启动）
-        });
-      }
     }
   } catch (_) {
     // electron-updater 不可用时静默降级为 SessionStart Hook 自愈
@@ -332,14 +431,19 @@ async function checkForUpdate(force = false) {
   if (checkInFlight) {
     return checkInFlight;
   }
+  const runningVerBeforeCheck = readRunningRuntimeVersion();
   checkInFlight = (async () => {
     const args = ["update", force ? "--force" : "--background", "--json"];
     const res = await runEngine(args);
     const nextState = readStateSafe();
     const enriched = Object.assign({}, res || {}, { state: nextState });
-    if (res && (res.status === "updated" || res.status === "updated_staged") && res.version) {
+    if (
+      res &&
+      (res.status === "updated" || res.status === "updated_staged") &&
+      res.version &&
+      (res.loaderUpgrade || isNewerVersion(res.version, runningVerBeforeCheck))
+    ) {
       showNativeUpdateNotification(res.version);
-      emitUpdateEvent(enriched);
     }
     return enriched;
   })();
@@ -349,31 +453,6 @@ async function checkForUpdate(force = false) {
     checkInFlight = null;
   }
 }
-
-async function saveUpdateConfig(cfg) {
-  const args = ["config", "--json"];
-  if (cfg && typeof cfg.autoUpdate === "boolean") {
-    args.push("--auto-update", cfg.autoUpdate ? "true" : "false");
-  }
-  if (cfg && typeof cfg.mirrorPrefix === "string") {
-    args.push("--mirror", cfg.mirrorPrefix);
-  }
-  await runEngine(args);
-  return readStateSafe();
-}
-
-const hostBridge = {
-  getState: readStateSafe,
-  checkForUpdate,
-  saveUpdateConfig,
-  triggerRelaunch,
-  onUpdateEvent(listener) {
-    if (typeof listener === "function") {
-      updateListeners.add(listener);
-    }
-    return () => updateListeners.delete(listener);
-  },
-};
 
 /**
  * 在 app.asar/dist/ 上下文中安全加载宿主 dist/utils.js，透传给外置运行时使用
@@ -453,7 +532,6 @@ function resolveActiveRuntime() {
             devRepoRoot: candidate.devRepoRoot,
             loaderVersion: LOADER_VERSION,
             version: state.version,
-            hostBridge,
             hostUtils: getHostUtilsSafe(),
           });
         }
@@ -504,6 +582,11 @@ function ensureAutoUpdateScheduler() {
     .then(() => {
       hookOfficialUpdaterInMemory();
 
+      // 冷启动/手动重启完成后，若磁盘已无待切换的 staged ASAR 或新版二进制，自动清理残留待重启标记
+      if (!hasPendingStagedSwap()) {
+        clearPendingUpdateStateSafe();
+      }
+
       // 监听 Sidecar 发起的优雅重启请求（<pluginRoot>/.relaunch-request）
       try {
         const rootDir = getPluginRoot();
@@ -534,9 +617,12 @@ function ensureAutoUpdateScheduler() {
         // Ignore fs.watch setup error
       }
 
-      setTimeout(() => {
+      const initialTimer = setTimeout(() => {
         void runIfDue();
       }, INITIAL_UPDATE_CHECK_DELAY_MS);
+      if (typeof initialTimer.unref === "function") {
+        initialTimer.unref();
+      }
       const timer = setInterval(() => {
         void runIfDue();
       }, ONE_HOUR_MS);

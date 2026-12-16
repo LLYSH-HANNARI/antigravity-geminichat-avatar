@@ -4,12 +4,12 @@ use crate::paths::{
     detect_asar_path, gemini_config_dir, is_safe_plugin_dir_to_delete, plugin_root,
     spawn_detached_executable, PLUGIN_ID,
 };
-use crate::plugin::{read_state, write_state};
+use crate::plugin::{clear_pending_update_fields, read_state, write_state};
 use anyhow::{Context, Result};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -244,25 +244,33 @@ pub fn handle_deferred_swap(
         }
     }
 
-    if repair_after_bin_swap {
-        if let Some(bin) = swapped_bin_path {
-            let _ = Command::new(bin)
-                .args([
-                    "repair",
-                    "--asar",
-                    &target_asar.to_string_lossy(),
-                    "--json",
-                ])
-                .status();
+    if let Some(bin) = swapped_bin_path {
+        let mut cmd = Command::new(&bin);
+        if repair_after_bin_swap {
+            cmd.args([
+                "repair",
+                "--asar",
+                &target_asar.to_string_lossy(),
+                "--json",
+            ]);
+        } else {
+            // 新版二进制接力刷新插件清单，避免旧进程遗留过时 metadata
+            cmd.args(["sync-metadata", "--json"]);
         }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
     }
 
+    // 必须在上述新二进制 repair/sync-metadata 完成后再重读并清理待重启标记，防止回写旧 loader_version
     if let Ok(root) = plugin_root() {
         let mut state = read_state(&root);
-        state.pending_update_version = None;
-        state.pending_update_notes = None;
-        state.pending_loader_upgrade = false;
-        let _ = write_state(&root, &state);
+        if clear_pending_update_fields(&mut state) {
+            let _ = write_state(&root, &state);
+        }
     }
 
     if relaunch_exe.exists() {

@@ -1,16 +1,12 @@
 {
   "name": "antigravity-geminichat-avatar",
-  "version": "2.0.0",
-  "description": "Independent Discord-style circular avatar, per-model customization, session name locking & Sidecar control panel plugin for Antigravity 2.0",
+  "version": "2.1.1",
+  "description": "Independent two-column circular avatar, per-model customization, session name locking & Sidecar control panel plugin for Antigravity 2.0",
   "type": "module",
   "scripts": {
     "package-runtime": "node scripts/package-runtime.mjs",
     "build-installer": "node scripts/package-runtime.mjs && cargo build --release --manifest-path installer/Cargo.toml",
     "test-installer": "node scripts/package-runtime.mjs && cargo test --manifest-path installer/Cargo.toml",
-    "install-patch": "node scripts/asar-patcher.mjs install",
-    "uninstall-patch": "node scripts/asar-patcher.mjs uninstall",
-    "dry-run": "node scripts/asar-patcher.mjs dry-run",
-    "restore": "node scripts/asar-patcher.mjs restore",
-    "check": "node --check src/loader-shim.js && node --check src/geminiChatAvatar.patch.js && node --check scripts/package-runtime.mjs && node --check scripts/asar-patcher.mjs"
+    "check": "node --check src/loader-shim.js && node --check src/geminiChatAvatar.patch.js && node --check scripts/package-runtime.mjs"
   }
 }

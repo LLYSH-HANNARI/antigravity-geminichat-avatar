@@ -1,11 +1,33 @@
 # 忽略视频宣传片素材与动效工程目录（不上传）
 video/
 
-# 常规依赖与系统文件
+# 常规依赖、本地缓存与系统文件
 node_modules/
+__pycache__/
+*.py[cod]
 .DS_Store
 Thumbs.db
+desktop.ini
+.env
+.env.*
+.vscode/
+.idea/
+*.swp
+*.swo
+*.log
+*.tmp
+*.bak
 
-# Rust 安装器编译产物与发布暂存目录
+# 防止误提交大体积音视频与 ASAR 临时补丁产物
+*.mp4
+*.mp3
+*.wav
+*.asar
+*.geminichat.new
+*.geminichat.locked
+*.geminichat-staged
+
+# Rust 安装器编译产物、内嵌构建包与发布暂存目录
 installer/target/
+installer/embedded/geminichat-avatar-runtime.zip
 dist-release/

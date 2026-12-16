@@ -1,7 +1,8 @@
 use crate::patcher::{sha256_bytes, stage_patched_asar, LOADER_VERSION};
 use crate::paths::{current_platform_key, detect_asar_path, plugin_binary_path, plugin_root};
 use crate::plugin::{
-    extract_runtime_zip_atomic, read_state, write_plugin_manifests, write_state, REPO_URL,
+    clear_pending_update_fields, extract_runtime_zip_atomic, read_state, write_plugin_manifests,
+    write_state, DEFAULT_VERSION, REPO_URL,
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -137,7 +138,7 @@ fn build_http_agent() -> ureq::Agent {
     let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(12))
         .timeout_read(Duration::from_secs(45))
-        .user_agent("ag-geminichat-avatar/2.0.0");
+        .user_agent(&format!("ag-geminichat-avatar/{DEFAULT_VERSION}"));
 
     let env_proxy = env::var("HTTPS_PROXY")
         .or_else(|_| env::var("https_proxy"))
@@ -224,6 +225,23 @@ pub fn check_and_apply_update(
 
     state.last_check_at = now;
     if !is_newer_version(&manifest.version, &state.version) {
+        // 若当前已是最新版本且无待替换 staged 文件，顺手清理历史残留的 pending 标记
+        let local_bin = plugin_binary_path(&root);
+        let has_new_bin = Path::new(&format!("{}.new", local_bin.display())).exists();
+        let has_staged_asar = detect_asar_path(explicit_asar)
+            .ok()
+            .map(|p| Path::new(&format!("{}.geminichat-staged", p.display())).exists())
+            .unwrap_or(false);
+        if !has_new_bin && !has_staged_asar {
+            let stale_pending = state
+                .pending_update_version
+                .as_deref()
+                .map(|pv| !is_newer_version(pv, &state.version))
+                .unwrap_or(false);
+            if stale_pending && !state.pending_loader_upgrade {
+                clear_pending_update_fields(&mut state);
+            }
+        }
         write_state(&root, &state)?;
         return Ok(UpdateResult {
             ok: true,
@@ -257,7 +275,9 @@ pub fn check_and_apply_update(
 
     extract_runtime_zip_atomic(&runtime_zip, &root)?;
 
-    let mut need_staged_swap = manifest.loader_version > LOADER_VERSION;
+    let need_loader_upgrade =
+        manifest.loader_version > LOADER_VERSION || manifest.loader_version > state.loader_version;
+    let mut has_new_binary = false;
     let platform_key = current_platform_key();
     if let Some(bin_meta) = manifest.binaries.get(platform_key) {
         let local_bin = plugin_binary_path(&root);
@@ -286,17 +306,21 @@ pub fn check_and_apply_update(
                 perms.set_mode(0o755);
                 fs::set_permissions(&new_bin_path, perms)?;
             }
-            need_staged_swap = true;
+            has_new_binary = true;
         }
     }
 
-    if manifest.loader_version > LOADER_VERSION {
+    // 关键：仅当未下载新版二进制且确实需要升级 Loader 时，才由当前进程生成 staged ASAR；
+    // 若已下载新版二进制（.new），必须留给 deferred-swap 先替换新二进制再由新二进制执行 `--repair-after-bin-swap`，
+    // 防止旧进程把旧版 LOADER_SHIM_TEMPLATE 写入 staged ASAR 覆盖新引导器。
+    if need_loader_upgrade && !has_new_binary {
         if let Ok(asar_path) = detect_asar_path(explicit_asar) {
             if asar_path.exists() {
                 let _ = stage_patched_asar(&asar_path);
             }
         }
     }
+    let need_staged_swap = need_loader_upgrade || has_new_binary;
 
     state.version = manifest.version.clone();
     state.pending_update_version = Some(manifest.version.clone());

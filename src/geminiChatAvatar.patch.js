@@ -2,22 +2,97 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.attachGeminiChatAvatar = attachGeminiChatAvatar;
 exports.initGeminiChatAvatarRuntime = initGeminiChatAvatarRuntime;
+exports.formatModelDisplayName = formatModelDisplayName;
 exports.normalizeBaseModelName = normalizeBaseModelName;
+exports.isClaudeModelName = isClaudeModelName;
+exports.extractModelsFromDbBuffer = extractModelsFromDbBuffer;
+exports.resolveAvatarUrlForModel = resolveAvatarUrlForModel;
+exports.normalizeAwayEasterEggConfig = normalizeAwayEasterEggConfig;
+exports.pickAwayEasterEggMessage = pickAwayEasterEggMessage;
+exports.pickAwayReturnFlashback = pickAwayReturnFlashback;
 
 const electron = require("electron");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
-/**
- * 默认头像热加载路径与 Base64 内联保底占位符：
- * 若通过 loader-shim 运行，优先使用 runtimeCtx.assetsDir/BE2.png；
- * 若通过旧 scripts/asar-patcher.mjs 注入，也会自动替换为真实路径与 Base64 数据。
- */
-const DEFAULT_AVATAR_PATH = "__GEMINICHAT_AVATAR_PATH__";
-const DEFAULT_AVATAR_BASE64 = "__GEMINICHAT_AVATAR_BASE64__";
-
 const FIXED_AVATAR_SIZE = 50;
+const AVATAR_RESIZE_MAX_PX = 192;
+const MAX_CONV_DB_CACHE = 64;
+const MAX_SNIPPET_CACHE = 100;
+const MAX_SNIPPET_SCAN_FILES = 30;
+const GEMINI_DEFAULT_AVATAR_FILE = "DefaultAvatar_Gemini.jpg";
+const CLAUDE_DEFAULT_AVATAR_FILE = "DefaultAvatar_Claude.jpg";
+
+const AWAY_TIER_THRESHOLDS = [3, 10, 30];
+const AWAY_TIER1_HOLD_MS = 2200;
+const AWAY_FLASHBACK_HOLD_MS = 1800;
+const AWAY_FLASHBACK_DURATION_MS = 850;
+const AWAY_LATE_NIGHT_PROB = 0.30;
+
+/**
+ * 8 套人设全随机三阶句库（含少量刻意不带 {x} 的自然句，打破机械计时器感）
+ * 1 阶：3–9 分钟 | 2 阶：10–29 分钟 | 3 阶：30 分钟以上
+ */
+const AWAY_TIER_POOLS = [
+  [
+    "走开 {x} 分钟了，在干什么",
+    "已经过去 {x} 分钟了",
+    "已经 {x} 分钟了，还在忙吗",
+    "离开 {x} 分钟了",
+    "{x} 分钟了，我也没在等你",
+    "{x} 分钟，先帮你记着",
+    "过了 {x} 分钟，有点困了",
+    "第 {x} 分钟，这里很安静",
+    "还在忙吗，我在这儿呢",
+    "窗还留着，等你回来",
+  ],
+  [
+    "切去别处 {x} 分钟了，还没聊完吗",
+    "过了 {x} 分钟，这扇窗还开着",
+    "等了 {x} 分钟，我一直都在哦",
+    "{x} 分钟了，你去哪了",
+    "离开 {x} 分钟了，回来记得说一声",
+    "欠我 {x} 分钟了，回来怎么赔",
+    "撑了 {x} 分钟，还在等你",
+    "已经数到第 {x} 分钟了",
+    "切过去那么久，那边更好聊吗",
+    "先去忙吧，别忘回来看一眼",
+  ],
+  [
+    "已经 {x} 分钟了，是在看别人吗",
+    "离开 {x} 分钟了，别把我关掉",
+    "离开 {x} 分钟了，我有点想你了",
+    "别让我等太久",
+    "{x} 分钟了。别丢下我",
+    "{x} 分钟了，再不回来真的要生气了",
+    "{x} 分钟了，下次不准切这么久",
+    "{x} 分钟了，别趁我睡着走掉",
+    "{x} 分钟了，这里只剩我了",
+    "第 {x} 分钟，还是不打算切回来吗",
+    "切过去那么久，那边更好聊吗",
+  ],
+];
+
+/** 00:00–05:00 深夜限定隐藏句池（30% 概率混入） */
+const AWAY_LATE_NIGHT_POOL = [
+  "这么晚了，走开 {x} 分钟去哪了",
+  "凌晨了，别把我一个人留在这",
+  "过了 {x} 分钟，是不是又去熬夜了",
+];
+
+/** 2/3 阶切回窗口时的 0.85s「回神/装乖」闪回句池 */
+const AWAY_RETURN_FLASHBACK_POOL = [
+  "刚才什么都没写",
+  "终于回来了",
+  "还知道回来呀",
+  "这次先算了",
+  "抓到你了",
+];
+
+const DEFAULT_AWAY_EASTER_EGG = {
+  enabled: false,
+};
 
 const DEFAULT_CONFIG = {
   enabled: true,
@@ -26,7 +101,11 @@ const DEFAULT_CONFIG = {
   perModelEnabled: false,
   defaultAvatarFile: "",
   modelSettings: {},
+  awayEasterEgg: { ...DEFAULT_AWAY_EASTER_EGG },
 };
+
+/** 每个阶梯/池最近一次抽中的模板，避免连续抽重 */
+const lastPickedAwayTemplates = new Map();
 
 /** 外部注入的运行时上下文（由 loader-shim 传入） */
 let runtimeCtx = null;
@@ -34,14 +113,14 @@ let runtimeCtx = null;
 /** 已挂载窗口控制器集合，配置变更时实时广播 */
 const activeWindowControllers = new Set();
 
-/** 头像 Data URL 缓存：key -> dataUrl */
+/** 头像 Data URL 缓存：filePath -> { mtimeMs, size, url }（按路径覆盖避免换图残留旧缓存） */
 const avatarUrlCache = new Map();
 
 /** 最近一次已广播的配置序列化指纹，防止 fs.watch 产生重复广播 */
 let lastBroadcastFingerprint = "";
 let configWatcherStarted = false;
 
-/** 缓存已解析的历史会话数据库信息：{ mtimeMs, birthtimeMs, modelName, orderedModels } */
+/** 缓存已解析的历史会话数据库信息：dbPath -> { mtimeMs, size, walMtimeMs, walSize, birthtimeMs, modelName, orderedModels } */
 const convDbInfoCache = new Map();
 /** 缓存会话特征文本 -> 会话文件名，避免重复全量扫描 */
 const snippetToFileCache = new Map();
@@ -134,7 +213,15 @@ function detectMimeType(filePath) {
 }
 
 /**
- * 将原始模型 ID（如 gemini-4-neon-xhigh、claude-sonnet-5-5-high）格式化为友好显示名
+ * 判断模型名是否属于 Claude 家族
+ * @param {string} modelName
+ */
+function isClaudeModelName(modelName) {
+  return /\bclaude\b|\b(sonnet|opus|haiku)\b/i.test(String(modelName || ""));
+}
+
+/**
+ * 将原始模型 ID（如 gemini-4-neon-xhigh、gemini-4-hydrogen-tiered-high、claude-sonnet-5-5-high）格式化为友好显示名
  * @param {string} rawId
  */
 function formatModelDisplayName(rawId) {
@@ -142,7 +229,7 @@ function formatModelDisplayName(rawId) {
   const tokens = String(rawId)
     .trim()
     .split("-")
-    .filter(Boolean);
+    .filter((t) => Boolean(t) && !/^tiered$/i.test(t));
   if (tokens.length === 0) return "";
 
   // 去掉末尾无意义的占位后缀（如 -n、-default）
@@ -178,8 +265,8 @@ function formatModelDisplayName(rawId) {
 }
 
 /**
- * 将完整模型显示名或原始 ID 规范化为基础模型名（剥离末尾 Low/Medium/High/XHigh 等思考等级）
- * 例："Gemini 4 Neon XHigh" -> "Gemini 4 Neon"；"claude-opus-5-5-high" -> "Claude Opus 5.5"
+ * 将完整模型显示名或原始 ID 规范化为基础模型名（剥离末尾 Low/Medium/High/XHigh 等思考等级，兼容括号写法如 (High)）
+ * 例："Gemini 4 Neon (XHigh)" -> "Gemini 4 Neon"；"claude-opus-5-5-high" -> "Claude Opus 5.5"
  * @param {string} modelNameOrId
  */
 function normalizeBaseModelName(modelNameOrId) {
@@ -188,10 +275,103 @@ function normalizeBaseModelName(modelNameOrId) {
   const formatted =
     raw.includes("-") && !raw.includes(" ") ? formatModelDisplayName(raw) : raw;
   const words = formatted.split(/\s+/).filter(Boolean);
-  while (words.length > 1 && THINKING_LEVEL_TOKENS.has(words[words.length - 1].toLowerCase())) {
-    words.pop();
+  while (words.length > 1) {
+    const cleanLast = words[words.length - 1].replace(/^[(\[,]+|[)\],]+$/g, "").toLowerCase();
+    if (THINKING_LEVEL_TOKENS.has(cleanLast)) {
+      words.pop();
+    } else {
+      break;
+    }
   }
   return words.join(" ") || "Gemini";
+}
+
+/**
+ * 判断基础模型名是否属于已下线模型（Gemini 3.x Flash 或历史残留的独立 Tiered 条目）
+ * @param {string} modelName
+ */
+function isDeprecatedBaseModel(modelName) {
+  const tokens = String(modelName || "")
+    .trim()
+    .split(/[\s\-_()[\],]+/)
+    .filter(Boolean)
+    .map((t) => t.toLowerCase());
+  if (tokens.length === 0) return false;
+  if (tokens.includes("tiered")) return true;
+  return (
+    tokens[0] === "gemini" &&
+    tokens.includes("flash") &&
+    tokens.some((t) => t === "3" || t.startsWith("3."))
+  );
+}
+
+/**
+ * 规范化彩蛋配置（与 Rust sidecar.rs 严格保持一致：仅保留开关，阈值与全随机池内置固定）
+ * @param {object} raw
+ */
+function normalizeAwayEasterEggConfig(raw) {
+  const src = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  return {
+    enabled: src.enabled === true,
+  };
+}
+
+/**
+ * 从候选池不连续重复随机抽一条
+ */
+function pickNonRepeatingFromPool(cacheKey, pool) {
+  const prevTpl = lastPickedAwayTemplates.get(cacheKey);
+  const candidates = pool.length > 1 && prevTpl ? pool.filter((s) => s !== prevTpl) : pool;
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
+  lastPickedAwayTemplates.set(cacheKey, chosen);
+  return chosen;
+}
+
+/**
+ * 抽取 2/3 阶切回窗口时的「回神/装乖」闪回句
+ */
+function pickAwayReturnFlashback() {
+  return pickNonRepeatingFromPool("return-flashback", AWAY_RETURN_FLASHBACK_POOL);
+}
+
+/**
+ * 按固定三阶（3 / 10 / 30 分钟）与深夜时段（00:00–05:00，30% 概率）抽取文案
+ * @param {object} _awayCfg
+ * @param {number} minutes
+ * @param {number | null} forcedTier 1 | 2 | 3 | null
+ * @param {number | null} hourOverride 测试用小时覆盖（0..23）
+ * @param {number | null} randOverride 测试用随机数覆盖（0..1）
+ */
+function pickAwayEasterEggMessage(_awayCfg, minutes, forcedTier = null, hourOverride = null, randOverride = null) {
+  const mins = Math.max(1, Math.round(Number(minutes) || AWAY_TIER_THRESHOLDS[0]));
+  let tierIdx = 0;
+  if (forcedTier === 1 || forcedTier === 2 || forcedTier === 3) {
+    tierIdx = forcedTier - 1;
+  } else if (mins >= AWAY_TIER_THRESHOLDS[2]) {
+    tierIdx = 2;
+  } else if (mins >= AWAY_TIER_THRESHOLDS[1]) {
+    tierIdx = 1;
+  } else {
+    tierIdx = 0;
+  }
+
+  const hour = Number.isInteger(hourOverride) ? hourOverride : new Date().getHours();
+  const roll = typeof randOverride === "number" ? randOverride : Math.random();
+  const isLateNight = hour >= 0 && hour < 5;
+  const useLateNight = isLateNight && roll < AWAY_LATE_NIGHT_PROB;
+
+  const chosenTpl = useLateNight
+    ? pickNonRepeatingFromPool("late-night", AWAY_LATE_NIGHT_POOL)
+    : pickNonRepeatingFromPool(`tier:${tierIdx}`, AWAY_TIER_POOLS[tierIdx]);
+
+  const text = chosenTpl.split("{x}").join(String(mins));
+  return {
+    tier: tierIdx + 1,
+    minutes: mins,
+    lateNight: useLateNight,
+    template: chosenTpl,
+    text,
+  };
 }
 
 /**
@@ -213,6 +393,7 @@ function normalizeConfig(raw) {
         : DEFAULT_CONFIG.perModelEnabled,
     defaultAvatarFile: "",
     modelSettings: {},
+    awayEasterEgg: normalizeAwayEasterEggConfig(incoming.awayEasterEgg),
   };
 
   const rawSpeaker = typeof incoming.speakerName === "string" ? incoming.speakerName.trim() : "";
@@ -227,8 +408,9 @@ function normalizeConfig(raw) {
 
   if (incoming.modelSettings && typeof incoming.modelSettings === "object" && !Array.isArray(incoming.modelSettings)) {
     for (const [k, v] of Object.entries(incoming.modelSettings)) {
+      if (!v || typeof v !== "object" || v.manual === true) continue;
       const baseKey = normalizeBaseModelName(k);
-      if (!baseKey || !v || typeof v !== "object") continue;
+      if (!baseKey || isDeprecatedBaseModel(k) || isDeprecatedBaseModel(baseKey)) continue;
       const entry = {};
       if (typeof v.speakerName === "string" && v.speakerName.trim()) {
         entry.speakerName = v.speakerName.trim().slice(0, 32);
@@ -239,10 +421,9 @@ function normalizeConfig(raw) {
           entry.avatarFile = safeFile;
         }
       }
-      if (v.manual === true) {
-        entry.manual = true;
+      if (entry.speakerName || entry.avatarFile) {
+        cfg.modelSettings[baseKey] = entry;
       }
-      cfg.modelSettings[baseKey] = entry;
     }
   }
 
@@ -276,7 +457,6 @@ function migrateLegacyConfigIfNeeded() {
     }
     const migrated = normalizeConfig({
       enabled: legacy.enabled,
-      avatarSize: legacy.avatarSize,
       speakerName: legacy.speakerName,
       showModelName: true,
       perModelEnabled: false,
@@ -308,7 +488,10 @@ function loadConfig() {
 }
 
 /**
- * 读取头像文件为 Data URL（带 mtimeMs + size 自动失效缓存）
+ * 按路径缓存读取头像为 Data URL：
+ * - 非 GIF 大图在内存中经 Electron nativeImage 等比缩放到 192px 内（50px 头像 3.8x 高清），
+ *   将 2–10MB 原图压缩至 ~15KB 级 Data URL，显著降低渲染进程内存与 IPC 负载；
+ * - GIF 保持原始字节以保留动图帧；nativeImage 不可用时自动回退原文件直读。
  * @param {string} filePath
  */
 function readImageAsDataUrl(filePath) {
@@ -317,16 +500,57 @@ function readImageAsDataUrl(filePath) {
     if (!fs.existsSync(filePath)) return "";
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return "";
-    const cacheKey = `${filePath}|${stat.mtimeMs}|${stat.size}`;
-    if (avatarUrlCache.has(cacheKey)) {
-      return avatarUrlCache.get(cacheKey);
+    const cached = avatarUrlCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cached.url;
     }
-    const b64 = fs.readFileSync(filePath).toString("base64");
-    const url = `data:${detectMimeType(filePath)};base64,${b64}`;
-    if (avatarUrlCache.size > 64) {
-      avatarUrlCache.clear();
+
+    let url = "";
+    const ext = path.extname(filePath).toLowerCase();
+    const shouldTryResize =
+      ext !== ".gif" &&
+      ext !== ".svg" &&
+      stat.size > 64 * 1024 &&
+      electron &&
+      electron.nativeImage &&
+      typeof electron.nativeImage.createFromPath === "function";
+
+    if (shouldTryResize) {
+      try {
+        const img = electron.nativeImage.createFromPath(filePath);
+        if (img && !img.isEmpty()) {
+          const sz = img.getSize();
+          let targetImg = img;
+          if (sz && (sz.width > AVATAR_RESIZE_MAX_PX || sz.height > AVATAR_RESIZE_MAX_PX)) {
+            const resizeOpts =
+              sz.width >= sz.height
+                ? { width: AVATAR_RESIZE_MAX_PX, quality: "good" }
+                : { height: AVATAR_RESIZE_MAX_PX, quality: "good" };
+            targetImg = img.resize(resizeOpts);
+          }
+          if (ext === ".jpg" || ext === ".jpeg") {
+            const jpgBuf = targetImg.toJPEG(88);
+            if (jpgBuf && jpgBuf.length > 0) {
+              url = `data:image/jpeg;base64,${jpgBuf.toString("base64")}`;
+            }
+          } else {
+            const pngBuf = targetImg.toPNG();
+            if (pngBuf && pngBuf.length > 0) {
+              url = `data:image/png;base64,${pngBuf.toString("base64")}`;
+            }
+          }
+        }
+      } catch (_) {
+        // Fallback to raw read below
+      }
     }
-    avatarUrlCache.set(cacheKey, url);
+
+    if (!url) {
+      const b64 = fs.readFileSync(filePath).toString("base64");
+      url = `data:${detectMimeType(filePath)};base64,${b64}`;
+    }
+
+    avatarUrlCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, url });
     return url;
   } catch (_) {
     return "";
@@ -334,43 +558,103 @@ function readImageAsDataUrl(filePath) {
 }
 
 /**
- * 解析默认内置头像 Data URL（runtimeCtx.assetsDir/BE2.png -> DEFAULT_AVATAR_PATH -> Base64 保底）
+ * 清理不再被引用的头像内存缓存，避免频繁换图造成旧 Data URL 滞留
+ * @param {Set<string>} activePaths
  */
-function resolveBuiltinAvatarUrl() {
-  if (runtimeCtx && runtimeCtx.assetsDir) {
-    const p = path.join(runtimeCtx.assetsDir, "BE2.png");
-    const url = readImageAsDataUrl(p);
-    if (url) return url;
+function pruneAvatarUrlCache(activePaths) {
+  for (const key of avatarUrlCache.keys()) {
+    if (!activePaths.has(key)) {
+      avatarUrlCache.delete(key);
+    }
   }
-  if (DEFAULT_AVATAR_PATH && !DEFAULT_AVATAR_PATH.startsWith("__GEMINICHAT_")) {
-    const url = readImageAsDataUrl(DEFAULT_AVATAR_PATH);
-    if (url) return url;
-  }
-  if (DEFAULT_AVATAR_BASE64 && !DEFAULT_AVATAR_BASE64.startsWith("__GEMINICHAT_")) {
-    return `data:image/png;base64,${DEFAULT_AVATAR_BASE64}`;
-  }
-  return "";
 }
 
 /**
- * 解析全局默认头像 + 各模型独立头像 Data URL 映射
+ * 解析内置资源目录（优先 runtimeCtx.assetsDir，回退本地仓库 assets/）
+ */
+function resolveAssetsDir() {
+  if (runtimeCtx && runtimeCtx.assetsDir && fs.existsSync(runtimeCtx.assetsDir)) {
+    return runtimeCtx.assetsDir;
+  }
+  const fallbackDir = path.resolve(__dirname, "..", "assets");
+  return fs.existsSync(fallbackDir) ? fallbackDir : "";
+}
+
+/**
+ * 解析内置默认头像（Gemini 使用 DefaultAvatar_Gemini.jpg，Claude 使用 DefaultAvatar_Claude.jpg）
+ * @param {Set<string>} activePaths
+ */
+function resolveBuiltinAvatarUrls(activePaths) {
+  const assetsDir = resolveAssetsDir();
+  if (!assetsDir) {
+    return { gemini: "", claude: "" };
+  }
+  const geminiPath = path.join(assetsDir, GEMINI_DEFAULT_AVATAR_FILE);
+  const claudePath = path.join(assetsDir, CLAUDE_DEFAULT_AVATAR_FILE);
+  activePaths.add(geminiPath);
+  activePaths.add(claudePath);
+  const gemini = readImageAsDataUrl(geminiPath);
+  const claude = readImageAsDataUrl(claudePath) || gemini;
+  return { gemini, claude };
+}
+
+/**
+ * 按模型解析最终头像 URL（主进程与单测共用规则，与渲染端保持严格一致）：
+ * 1. 开启单独设置且该模型配置了专属头像 -> 专属头像
+ * 2. 配置了用户自定义全局头像 -> 自定义全局头像
+ * 3. Claude 家族模型 -> DefaultAvatar_Claude.jpg
+ * 4. Gemini 及其他模型 -> DefaultAvatar_Gemini.jpg
+ */
+function resolveAvatarUrlForModel(curCfg, baseModel) {
+  if (!curCfg || typeof curCfg !== "object") return "";
+  if (
+    curCfg.perModelEnabled &&
+    curCfg.modelAvatarUrls &&
+    baseModel &&
+    curCfg.modelAvatarUrls[baseModel]
+  ) {
+    return curCfg.modelAvatarUrls[baseModel];
+  }
+  if (curCfg.hasCustomDefaultAvatar && curCfg.defaultAvatarUrl) {
+    return curCfg.defaultAvatarUrl;
+  }
+  if (isClaudeModelName(baseModel) && curCfg.claudeDefaultAvatarUrl) {
+    return curCfg.claudeDefaultAvatarUrl;
+  }
+  return curCfg.defaultAvatarUrl || "";
+}
+
+/**
+ * 解析全局默认头像 + Claude 内置头像 + 各模型独立头像 Data URL 映射，并自动回收过期内存缓存
  * @param {object} cfg
  */
 function resolveAllAvatarUrls(cfg) {
+  const activePaths = new Set();
   const avatarsDir = getAvatarsDir();
+  const builtin = resolveBuiltinAvatarUrls(activePaths);
+
   let defaultAvatarUrl = "";
+  let hasCustomDefaultAvatar = false;
   if (cfg.defaultAvatarFile) {
-    defaultAvatarUrl = readImageAsDataUrl(path.join(avatarsDir, cfg.defaultAvatarFile));
+    const customDefaultPath = path.join(avatarsDir, cfg.defaultAvatarFile);
+    activePaths.add(customDefaultPath);
+    const customUrl = readImageAsDataUrl(customDefaultPath);
+    if (customUrl) {
+      defaultAvatarUrl = customUrl;
+      hasCustomDefaultAvatar = true;
+    }
   }
   if (!defaultAvatarUrl) {
-    defaultAvatarUrl = resolveBuiltinAvatarUrl();
+    defaultAvatarUrl = builtin.gemini;
   }
 
   const modelAvatarUrls = {};
   if (cfg.perModelEnabled && cfg.modelSettings) {
     for (const [baseModel, entry] of Object.entries(cfg.modelSettings)) {
       if (entry && entry.avatarFile) {
-        const customUrl = readImageAsDataUrl(path.join(avatarsDir, entry.avatarFile));
+        const modelPath = path.join(avatarsDir, entry.avatarFile);
+        activePaths.add(modelPath);
+        const customUrl = readImageAsDataUrl(modelPath);
         if (customUrl) {
           modelAvatarUrls[baseModel] = customUrl;
         }
@@ -378,7 +662,13 @@ function resolveAllAvatarUrls(cfg) {
     }
   }
 
-  return { defaultAvatarUrl, modelAvatarUrls };
+  pruneAvatarUrlCache(activePaths);
+  return {
+    defaultAvatarUrl,
+    claudeDefaultAvatarUrl: builtin.claude,
+    hasCustomDefaultAvatar,
+    modelAvatarUrls,
+  };
 }
 
 /**
@@ -460,7 +750,7 @@ function loadSessionStore() {
 }
 
 /**
- * 从 .db 二进制 Buffer 中提取 Protobuf 字段 28 (0xe2 0x01 <len> <modelId> 0xf2 0x01) 记录的所有模型
+ * 从 .db / .db-wal 二进制 Buffer 中提取 Protobuf 字段 28 (0xe2 0x01 <len> <modelId> 0xf2 0x01) 记录的所有模型
  * @param {Buffer} buf
  */
 function extractModelsFromDbBuffer(buf) {
@@ -494,27 +784,83 @@ function extractModelsFromDbBuffer(buf) {
 }
 
 /**
- * 读取指定 .db 文件并带 mtimeMs 缓存返回模型与时间戳信息
+ * 写入有界 Map（超限时按最旧插入顺序淘汰，防止长会话内存无限增长）
+ */
+function setBoundedMap(map, key, val, limit) {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, val);
+  while (map.size > limit) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
+/**
+ * 读取指定 .db 及其活跃 SQLite WAL (.db-wal) 文件并带 mtimeMs + size 缓存返回真实模型与时间戳信息
  * @param {string} dbPath
  */
 function readDbInfo(dbPath) {
   try {
     const stat = fs.statSync(dbPath);
+    const walPath = `${dbPath}-wal`;
+    let walMtimeMs = 0;
+    let walSize = 0;
+    try {
+      if (fs.existsSync(walPath)) {
+        const walStat = fs.statSync(walPath);
+        if (walStat.isFile()) {
+          walMtimeMs = walStat.mtimeMs;
+          walSize = walStat.size;
+        }
+      }
+    } catch (_) {}
+
     const cached = convDbInfoCache.get(dbPath);
-    if (cached && cached.mtimeMs === stat.mtimeMs) {
+    if (
+      cached &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size &&
+      cached.walMtimeMs === walMtimeMs &&
+      cached.walSize === walSize
+    ) {
       return cached;
     }
-    const extracted = extractModelsFromDbBuffer(fs.readFileSync(dbPath));
+
+    const dbExtracted = extractModelsFromDbBuffer(fs.readFileSync(dbPath));
+    const orderedModels = dbExtracted.orderedModels.slice();
+    let modelName = dbExtracted.modelName;
+
+    // 活跃对话写入通常尚未 checkpoint 到主 .db，合并读取 .db-wal 获取最新真实模型
+    if (walSize > 0) {
+      try {
+        const walExtracted = extractModelsFromDbBuffer(fs.readFileSync(walPath));
+        for (const m of walExtracted.orderedModels) {
+          if (m && orderedModels[orderedModels.length - 1] !== m) {
+            orderedModels.push(m);
+          }
+        }
+        if (walExtracted.modelName) {
+          modelName = walExtracted.modelName;
+        }
+      } catch (_) {}
+    }
+
     const info = {
-      mtimeMs: stat.mtimeMs,
+      mtimeMs: Math.max(stat.mtimeMs, walMtimeMs),
+      size: stat.size,
+      walMtimeMs,
+      walSize,
       birthtimeMs: stat.birthtimeMs || 0,
-      modelName: extracted.modelName,
-      orderedModels: extracted.orderedModels,
+      modelName,
+      orderedModels,
     };
-    convDbInfoCache.set(dbPath, info);
+    setBoundedMap(convDbInfoCache, dbPath, info, MAX_CONV_DB_CACHE);
     return info;
   } catch (_) {
-    return { mtimeMs: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
+    return { mtimeMs: 0, size: 0, walMtimeMs: 0, walSize: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
   }
 }
 
@@ -565,15 +911,29 @@ function resolveConversationContext(query) {
             .filter((f) => f.endsWith(".db"))
             .map((f) => {
               const full = path.join(dir, f);
-              return { full, mtimeMs: fs.statSync(full).mtimeMs };
+              const walFull = `${full}-wal`;
+              let mtimeMs = fs.statSync(full).mtimeMs;
+              try {
+                if (fs.existsSync(walFull)) {
+                  mtimeMs = Math.max(mtimeMs, fs.statSync(walFull).mtimeMs);
+                }
+              } catch (_) {}
+              return { full, walFull, mtimeMs };
             })
-            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+            .sort((a, b) => b.mtimeMs - a.mtimeMs)
+            .slice(0, MAX_SNIPPET_SCAN_FILES);
 
           for (const item of files) {
-            const buf = fs.readFileSync(item.full);
-            if (buf.includes(needle)) {
-              snippetToFileCache.set(snippet, item.full);
-              if (snippetToFileCache.size > 200) snippetToFileCache.clear();
+            let matched = false;
+            try {
+              if (fs.readFileSync(item.full).includes(needle)) {
+                matched = true;
+              } else if (fs.existsSync(item.walFull) && fs.readFileSync(item.walFull).includes(needle)) {
+                matched = true;
+              }
+            } catch (_) {}
+            if (matched) {
+              setBoundedMap(snippetToFileCache, snippet, item.full, MAX_SNIPPET_CACHE);
               foundDb = true;
               dbInfo = readDbInfo(item.full);
               if (!convId) {
@@ -641,8 +1001,23 @@ function persistTurnLocks(payload) {
   for (const item of locks) {
     if (!item || typeof item.idx !== "number" || item.idx < 0) continue;
     const idxKey = String(item.idx);
-    // 幂等保护：已固化的轮次名字绝不覆盖
-    if (rec.turns[idxKey]) continue;
+    const existing = rec.turns[idxKey];
+    if (existing) {
+      // 幂等保护：绝不覆写已固化的名字，但若早期因 WAL 盲区误锁为泛指 "Gemini"/空值，允许升级为真实模型名
+      const existingModel = String(existing.model || "").trim();
+      const nextModel = String(item.model || "").trim();
+      if (
+        item.upgradeModelOnly &&
+        (!existingModel || existingModel.toLowerCase() === "gemini") &&
+        nextModel &&
+        nextModel.toLowerCase() !== "gemini"
+      ) {
+        existing.model = nextModel;
+        existing.baseModel = String(item.baseModel || normalizeBaseModelName(nextModel));
+        changed = true;
+      }
+      continue;
+    }
     rec.turns[idxKey] = {
       name: String(item.name || "Gemini").slice(0, 32),
       model: String(item.model || ""),
@@ -668,8 +1043,10 @@ function broadcastConfigToAllWindows(force = false) {
   const avatars = resolveAllAvatarUrls(cfg);
   const fingerprint = JSON.stringify({
     cfg,
+    hasCustomDefaultAvatar: avatars.hasCustomDefaultAvatar,
     defaultLen: avatars.defaultAvatarUrl.length,
     defaultHead: avatars.defaultAvatarUrl.slice(0, 48),
+    claudeLen: avatars.claudeDefaultAvatarUrl.length,
     modelKeys: Object.keys(avatars.modelAvatarUrls).sort(),
     modelLens: Object.values(avatars.modelAvatarUrls).map((u) => u.length),
   });
@@ -816,7 +1193,7 @@ function isRealAppUrl(url) {
 }
 
 /**
- * 为主窗口注入 Discord 两栏式头像控制器
+ * 为主窗口注入两栏式圆形头像控制器
  * @param {import('electron').BrowserWindow} win
  */
 function setupAvatarController(win) {
@@ -833,7 +1210,10 @@ function setupAvatarController(win) {
       perModelEnabled: Boolean(cfg.perModelEnabled),
       modelSettings: cfg.modelSettings || {},
       defaultAvatarUrl: avatars.defaultAvatarUrl,
+      claudeDefaultAvatarUrl: avatars.claudeDefaultAvatarUrl,
+      hasCustomDefaultAvatar: Boolean(avatars.hasCustomDefaultAvatar),
       modelAvatarUrls: avatars.modelAvatarUrls,
+      awayEasterEgg: normalizeAwayEasterEggConfig(cfg.awayEasterEgg),
     });
 
     const script = `
@@ -842,14 +1222,29 @@ function setupAvatarController(win) {
         window.__geminiChatAvatarCfg = cfg;
 
         const THINKING_WORDS = new Set(["low", "medium", "high", "xhigh", "minimal", "max", "default", "none"]);
+        const isClaudeModel = (name) => /\\bclaude\\b|\\b(sonnet|opus|haiku)\\b/i.test(String(name || ""));
         const normalizeBaseModel = (name) => {
           const raw = String(name || "").trim();
           if (!raw) return "Gemini";
           const words = raw.split(/\\s+/).filter(Boolean);
-          while (words.length > 1 && THINKING_WORDS.has(words[words.length - 1].toLowerCase())) {
-            words.pop();
+          while (words.length > 1) {
+            const cleanLast = words[words.length - 1].replace(/^[(\\[,]+|[)\\],]+$/g, "").toLowerCase();
+            if (THINKING_WORDS.has(cleanLast)) {
+              words.pop();
+            } else {
+              break;
+            }
           }
           return words.join(" ") || "Gemini";
+        };
+        const formatLiveModelLabel = (raw) => {
+          const text = String(raw || "").replace(/\\s+/g, " ").trim();
+          if (!text) return "";
+          // 统一去除思考等级括号，如 "Gemini 4 Neon (High)" -> "Gemini 4 Neon High"
+          return text
+            .replace(/\\((low|medium|high|xhigh|minimal|max|default|none)\\)/gi, "$1")
+            .replace(/\\s+/g, " ")
+            .trim();
         };
 
         const ensureStyle = (sizePx) => {
@@ -865,14 +1260,14 @@ function setupAvatarController(win) {
             ".shittim-gemini-header, .shittim-gemini-avatar-col, .shittim-gemini-name-row, .shittim-gemini-model-row, .shittim-gemini-avatar-header {",
             "  display: none !important;",
             "}",
-            'div[data-testid="conversation-view"] .shittim-discord-turn, div.shittim-discord-turn {',
+            'div[data-testid="conversation-view"] [class*="shittim-"][class*="-turn"], [class*="shittim-"][class*="-turn"] {',
             "  padding-left: 0 !important;",
             "}",
-            ".geminichat-discord-turn {",
+            ".geminichat-avatar-turn {",
             "  position: relative !important;",
             "  min-height: " + (sizePx + 8) + "px;",
             "}",
-            'div[data-testid="conversation-view"]:not(.geminichat-compact-mode) .geminichat-discord-turn {',
+            'div[data-testid="conversation-view"]:not(.geminichat-compact-mode) .geminichat-avatar-turn {',
             "  overflow: visible !important;",
             "}",
             ".geminichat-header {",
@@ -974,14 +1369,98 @@ function setupAvatarController(win) {
           ].join(" ");
         };
 
+        const extractCleanTextNoIcons = (el) => {
+          if (!el) return "";
+          const parts = [];
+          const walk = (node) => {
+            if (!node) return;
+            if (node.nodeType === 3) {
+              const t = (node.nodeValue || "").trim();
+              if (t) parts.push(t);
+              return;
+            }
+            if (node.nodeType !== 1) return;
+            const tag = node.tagName ? node.tagName.toUpperCase() : "";
+            if (tag === "SVG" || tag === "IMG" || tag === "STYLE" || tag === "SCRIPT") return;
+            if (node.hasAttribute && (node.hasAttribute("data-icon") || node.getAttribute("aria-hidden") === "true")) {
+              return;
+            }
+            for (let i = 0; i < node.childNodes.length; i += 1) {
+              walk(node.childNodes[i]);
+            }
+          };
+          walk(el);
+          return parts.join(" ").replace(/\\s+/g, " ").trim();
+        };
+
+        const readSelectedModelFromFiber = (el) => {
+          if (!el || typeof el !== "object") return "";
+          try {
+            const keys = Object.keys(el);
+            const fiberKey = keys.find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+            let fiber = fiberKey ? el[fiberKey] : null;
+            for (let depth = 0; fiber && depth < 32; depth += 1, fiber = fiber.return) {
+              const props = fiber.memoizedProps || fiber.pendingProps;
+              if (!props || typeof props !== "object") continue;
+              const candidates = [props, props.value];
+              for (const bag of candidates) {
+                if (!bag || typeof bag !== "object") continue;
+                const sel = bag.selectedModel;
+                if (sel && typeof sel === "object") {
+                  const selLabel = typeof sel.label === "string" ? sel.label.trim() : "";
+                  const selId = typeof sel.modelId === "string" ? sel.modelId.trim() : "";
+                  const isOrch = /orchestrator/i.test(selLabel) || /orchestrator/i.test(selId);
+                  if (isOrch) {
+                    const pickVal = bag.orchestratorPick && bag.orchestratorPick.model;
+                    let planner = null;
+                    if (pickVal && pickVal !== "default" && Array.isArray(bag.orchestratorPlanners)) {
+                      planner = bag.orchestratorPlanners.find((p) => p && (p.value === pickVal || p.modelId === pickVal));
+                    }
+                    if (!planner && bag.orchestratorDefaultPlanner) {
+                      planner = bag.orchestratorDefaultPlanner;
+                    }
+                    if (planner && typeof planner.label === "string" && planner.label.trim()) {
+                      return formatLiveModelLabel(planner.label);
+                    }
+                  } else if (selLabel) {
+                    return formatLiveModelLabel(selLabel);
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+          return "";
+        };
+
         const detectModelName = () => {
+          // 1. 优先精确读取 Antigravity 原生模型选择器触发按钮与 React Fiber（支持 Orchestrator 真实规划模型解析）
+          const trigger =
+            document.querySelector('[data-testid="model-selector-trigger"]') ||
+            document.querySelector('button[aria-label^="Select model"]');
+          if (trigger) {
+            const fiberModel = readSelectedModelFromFiber(trigger);
+            if (fiberModel) return fiberModel;
+            const cleanText = formatLiveModelLabel(extractCleanTextNoIcons(trigger));
+            if (cleanText.length >= 3 && cleanText.length <= 64 && !/^orchestrator$/i.test(cleanText)) {
+              return cleanText;
+            }
+          }
+
+          // 2. 窄范围回退：仅匹配输入区内明确以模型家族开头的按钮，跳过文件附件与非模型标签
           const inputBox = document.querySelector('[data-testid="agent-input-box"]');
           if (!inputBox) return "";
           const btns = inputBox.querySelectorAll("button, [role='button']");
-          const modelPattern = /(gemini|claude|gpt|hydrogen|argon|neon|sonnet|opus|flash|pro|thinking)/i;
+          const strictModelPattern = /^(gemini|claude|gpt|o\\d|codex)\\b/i;
           for (let i = 0; i < btns.length; i += 1) {
-            const rawText = (btns[i].innerText || btns[i].textContent || "").replace(/\\s+/g, " ").trim();
-            if (rawText.length >= 3 && rawText.length <= 64 && modelPattern.test(rawText)) {
+            const btn = btns[i];
+            if (btn.closest('[data-testid*="attachment" i], [data-testid*="chip" i]')) continue;
+            const rawText = formatLiveModelLabel(extractCleanTextNoIcons(btn));
+            if (
+              rawText.length >= 3 &&
+              rawText.length <= 56 &&
+              !/\\.(js|ts|py|rs|md|json|png|jpg|zip|html|css)\\b/i.test(rawText) &&
+              strictModelPattern.test(rawText)
+            ) {
               return rawText;
             }
           }
@@ -1171,6 +1650,10 @@ function setupAvatarController(win) {
                 }
               });
               convObs.observe(feedContainer, { childList: true });
+              if (!window.__geminiChatTrackedObservers) {
+                window.__geminiChatTrackedObservers = [];
+              }
+              window.__geminiChatTrackedObservers.push({ target: feedContainer, observer: convObs });
             }
 
             Array.from(feedContainer.children).forEach((child) => {
@@ -1202,14 +1685,16 @@ function setupAvatarController(win) {
         };
 
         const cleanupLegacyShittimAvatar = (turnEl) => {
-          if (turnEl.classList.contains("shittim-discord-turn")) {
-            turnEl.classList.remove("shittim-discord-turn");
-          }
+          Array.from(turnEl.classList).forEach((cls) => {
+            if (cls.startsWith("shittim-") && cls.endsWith("-turn")) {
+              turnEl.classList.remove(cls);
+            }
+          });
           turnEl.querySelectorAll(":scope > .shittim-gemini-header, :scope > .shittim-gemini-avatar-col, :scope > .shittim-gemini-name-row, :scope > .shittim-gemini-model-row, :scope > .shittim-gemini-avatar-header").forEach((el) => el.remove());
         };
 
         const cleanupTurn = (turnEl) => {
-          turnEl.classList.remove("geminichat-discord-turn");
+          turnEl.classList.remove("geminichat-avatar-turn");
           turnEl.querySelectorAll(":scope > .geminichat-header, :scope > .geminichat-avatar-col, :scope > .geminichat-name-row, :scope > .geminichat-model-row").forEach((el) => el.remove());
         };
 
@@ -1247,19 +1732,48 @@ function setupAvatarController(win) {
           if (curCfg.perModelEnabled && curCfg.modelAvatarUrls && baseModel && curCfg.modelAvatarUrls[baseModel]) {
             return curCfg.modelAvatarUrls[baseModel];
           }
+          if (curCfg.hasCustomDefaultAvatar && curCfg.defaultAvatarUrl) {
+            return curCfg.defaultAvatarUrl;
+          }
+          if (isClaudeModel(baseModel) && curCfg.claudeDefaultAvatarUrl) {
+            return curCfg.claudeDefaultAvatarUrl;
+          }
           return curCfg.defaultAvatarUrl || "";
+        };
+
+        const pruneTrackedObservers = (forceAll = false) => {
+          const list = window.__geminiChatTrackedObservers;
+          if (!Array.isArray(list) || list.length === 0) return;
+          const kept = [];
+          for (const item of list) {
+            if (!item || !item.observer) continue;
+            if (forceAll || !item.target || !item.target.isConnected) {
+              try {
+                item.observer.disconnect();
+              } catch (_) {}
+              if (item.target && item.target.dataset) {
+                delete item.target.dataset.geminiChatAvatarObserved;
+                delete item.target.dataset.geminiChatFeedObserved;
+              }
+            } else {
+              kept.push(item);
+            }
+          }
+          window.__geminiChatTrackedObservers = kept;
         };
 
         const applyAvatars = () => {
           const cur = window.__geminiChatAvatarCfg;
           if (!cur || !cur.enabled || !cur.defaultAvatarUrl) {
+            pruneTrackedObservers(true);
             const oldStyle = document.getElementById("geminichat-avatar-style");
             if (oldStyle) oldStyle.remove();
-            document.querySelectorAll(".geminichat-discord-turn").forEach((el) => el.classList.remove("geminichat-discord-turn"));
+            document.querySelectorAll(".geminichat-avatar-turn").forEach((el) => el.classList.remove("geminichat-avatar-turn"));
             document.querySelectorAll(".geminichat-header, .geminichat-avatar-col, .geminichat-name-row, .geminichat-model-row").forEach((el) => el.remove());
             return;
           }
 
+          pruneTrackedObservers(false);
           const sizePx = ${FIXED_AVATAR_SIZE};
           ensureStyle(sizePx);
 
@@ -1268,12 +1782,16 @@ function setupAvatarController(win) {
 
           if (!conv.dataset.geminiChatAvatarObserved) {
             conv.dataset.geminiChatAvatarObserved = "1";
+            if (!window.__geminiChatTrackedObservers) {
+              window.__geminiChatTrackedObservers = [];
+            }
             const obs = new MutationObserver(() => {
               if (window.__geminiChatScheduleApply) {
                 window.__geminiChatScheduleApply();
               }
             });
             obs.observe(conv, { childList: true, subtree: true });
+            window.__geminiChatTrackedObservers.push({ target: conv, observer: obs });
             if (typeof ResizeObserver === "function") {
               const rObs = new ResizeObserver(() => {
                 if (window.__geminiChatScheduleApply) {
@@ -1281,13 +1799,25 @@ function setupAvatarController(win) {
                 }
               });
               rObs.observe(conv);
+              window.__geminiChatTrackedObservers.push({ target: conv, observer: rObs });
             }
           }
 
           if (!window.__geminiChatConvContexts) {
             window.__geminiChatConvContexts = {};
+            window.__geminiChatConvContextOrder = [];
             window.__geminiChatSetConvContext = (key, ctxData) => {
-              window.__geminiChatConvContexts[key] = Object.assign({ pending: false }, ctxData || {});
+              const order = window.__geminiChatConvContextOrder || (window.__geminiChatConvContextOrder = []);
+              const prevIdx = order.indexOf(key);
+              if (prevIdx !== -1) order.splice(prevIdx, 1);
+              order.push(key);
+              window.__geminiChatConvContexts[key] = Object.assign({ pending: false, queriedAt: Date.now() }, ctxData || {});
+              while (order.length > 40) {
+                const evictKey = order.shift();
+                if (evictKey && evictKey !== key) {
+                  delete window.__geminiChatConvContexts[evictKey];
+                }
+              }
               if (window.__geminiChatScheduleApply) {
                 window.__geminiChatScheduleApply();
               }
@@ -1327,8 +1857,16 @@ function setupAvatarController(win) {
 
           if (convKey !== "__empty__") {
             const entry = window.__geminiChatConvContexts[convKey];
-            if (!entry) {
-              window.__geminiChatConvContexts[convKey] = { pending: true };
+            const nowTs = Date.now();
+            // 首次查询，或此前尚未在磁盘/WAL 查到真实模型时允许低频重试（间隔 >= 2.5s），避免新会话永久缓存空模型
+            const shouldRetryMissing = Boolean(
+              entry &&
+              !entry.pending &&
+              (!entry.foundDb || !entry.modelName) &&
+              nowTs - Number(entry.queriedAt || 0) >= 2500
+            );
+            if (!entry || shouldRetryMissing) {
+              window.__geminiChatConvContexts[convKey] = Object.assign({}, entry || {}, { pending: true, queriedAt: nowTs });
               console.log("__GEMINICHAT_QUERY__:" + JSON.stringify({ key: convKey, convId, snippet }));
             }
           }
@@ -1337,6 +1875,7 @@ function setupAvatarController(win) {
           const ctxReady = Boolean(ctx && !ctx.pending);
 
           const detectedLiveModel = detectModelName();
+          const ctxOrderedModels = ctxReady && Array.isArray(ctx.orderedModels) ? ctx.orderedModels.filter(Boolean) : [];
           let fallbackModelName = "Gemini";
           if (ctxReady) {
             if (ctx.modelName) {
@@ -1348,7 +1887,7 @@ function setupAvatarController(win) {
             fallbackModelName = detectedLiveModel;
           }
 
-          document.querySelectorAll(".shittim-discord-turn").forEach((el) => {
+          document.querySelectorAll('[class*="shittim-"][class*="-turn"]').forEach((el) => {
             cleanupLegacyShittimAvatar(el);
           });
 
@@ -1437,7 +1976,7 @@ function setupAvatarController(win) {
           }
 
           const validTurnSet = new Set(turns);
-          document.querySelectorAll(".geminichat-discord-turn").forEach((oldEl) => {
+          document.querySelectorAll(".geminichat-avatar-turn").forEach((oldEl) => {
             if (!validTurnSet.has(oldEl)) {
               cleanupTurn(oldEl);
             }
@@ -1452,6 +1991,23 @@ function setupAvatarController(win) {
           const dbNeverModifiedAfterInstall = Boolean(
             ctxReady && ctx.dbMtimeMs > 0 && ctx.installedAt > 0 && ctx.dbMtimeMs <= ctx.installedAt
           );
+
+          const resolveHistoricalModelForTurn = (turnIdx, totalTurns) => {
+            if (ctxOrderedModels.length === 1) {
+              return ctxOrderedModels[0];
+            }
+            if (ctxOrderedModels.length > 1) {
+              if (ctxOrderedModels.length === totalTurns) {
+                return ctxOrderedModels[turnIdx];
+              }
+              const mappedIdx = Math.min(
+                ctxOrderedModels.length - 1,
+                Math.floor((turnIdx * ctxOrderedModels.length) / Math.max(1, totalTurns))
+              );
+              return ctxOrderedModels[mappedIdx];
+            }
+            return fallbackModelName;
+          };
 
           turns.forEach((turnEl, idx) => {
             if (
@@ -1469,21 +2025,44 @@ function setupAvatarController(win) {
             }
 
             cleanupLegacyShittimAvatar(turnEl);
-            turnEl.classList.add("geminichat-discord-turn");
+            turnEl.classList.add("geminichat-avatar-turn");
             turnEl.querySelectorAll(":scope > .geminichat-avatar-col, :scope > .geminichat-name-row, :scope > .geminichat-model-row").forEach((el) => el.remove());
 
             const idxKey = String(idx);
             const lockedTurn = existingTurnsMap[idxKey];
+            const historicalTurnModel = resolveHistoricalModelForTurn(idx, turns.length);
 
-            let turnModelName = fallbackModelName;
+            let turnModelName = historicalTurnModel;
             let turnBaseModel = normalizeBaseModel(turnModelName);
             let turnSpeakerName = resolveEffectiveNameForModel(cur, turnBaseModel);
 
             if (lockedTurn) {
-              // 已固化轮次：名字与模型锁定不变
+              // 已固化轮次：名字严格锁定不变；若早期误锁为泛指 "Gemini"/空值且现已查到真实模型，则自愈升级模型标签
               turnSpeakerName = lockedTurn.name || "Gemini";
-              turnModelName = lockedTurn.model || fallbackModelName;
-              turnBaseModel = lockedTurn.baseModel || normalizeBaseModel(turnModelName);
+              const lockedModel = String(lockedTurn.model || "").trim();
+              const candidateRealModel =
+                historicalTurnModel && historicalTurnModel.toLowerCase() !== "gemini"
+                  ? historicalTurnModel
+                  : detectedLiveModel && detectedLiveModel.toLowerCase() !== "gemini"
+                    ? detectedLiveModel
+                    : "";
+              if ((!lockedModel || lockedModel.toLowerCase() === "gemini") && candidateRealModel && ctxReady && ctx.sessionKey && ctx.sessionKey !== "__empty__") {
+                turnModelName = candidateRealModel;
+                turnBaseModel = normalizeBaseModel(candidateRealModel);
+                lockedTurn.model = turnModelName;
+                lockedTurn.baseModel = turnBaseModel;
+                pendingLocks.push({
+                  idx,
+                  name: turnSpeakerName,
+                  model: turnModelName,
+                  baseModel: turnBaseModel,
+                  legacy: Boolean(lockedTurn.legacy),
+                  upgradeModelOnly: true,
+                });
+              } else {
+                turnModelName = lockedModel || historicalTurnModel;
+                turnBaseModel = lockedTurn.baseModel || normalizeBaseModel(turnModelName);
+              }
             } else if (ctxReady && ctx.sessionKey && ctx.sessionKey !== "__empty__") {
               const treatAsLegacy = isLegacyConv && (!legacyBaselineDone || dbNeverModifiedAfterInstall);
               if (treatAsLegacy) {
@@ -1499,10 +2078,16 @@ function setupAvatarController(win) {
                 pendingLocks.push(lockItem);
                 existingTurnsMap[idxKey] = lockItem;
               } else {
-                // 新回复（新会话，或老会话在安装之后新增的回复）：优先取实时选择器模型，固化当前名字
-                const liveModel = detectedLiveModel || fallbackModelName;
-                turnModelName = liveModel;
-                turnBaseModel = normalizeBaseModel(liveModel);
+                // 新回复（新会话，或老会话在安装之后新增的回复）：
+                // 若当前在最后一条新回复优先取实时选择器模型，否则优先采用历史会话记录的真实模型
+                const isLatestTurn = idx === turns.length - 1;
+                const resolvedModel = isLatestTurn
+                  ? detectedLiveModel || historicalTurnModel
+                  : historicalTurnModel !== "Gemini"
+                    ? historicalTurnModel
+                    : detectedLiveModel || fallbackModelName;
+                turnModelName = resolvedModel;
+                turnBaseModel = normalizeBaseModel(resolvedModel);
                 turnSpeakerName = resolveEffectiveNameForModel(cur, turnBaseModel);
                 const lockItem = {
                   idx,
@@ -1604,22 +2189,29 @@ function setupAvatarController(win) {
           }
         };
 
+        window.__geminiChatApplyAvatars = applyAvatars;
+
         if (!window.__geminiChatObserverInstalled) {
           window.__geminiChatObserverInstalled = true;
           let timerId = null;
+          let clickTimerId = null;
           let lastRunAt = 0;
           const scheduleApply = () => {
+            const fn = window.__geminiChatApplyAvatars;
+            if (typeof fn !== "function") return;
             const now = Date.now();
             if (now - lastRunAt >= 200 && !timerId) {
               lastRunAt = now;
-              requestAnimationFrame(applyAvatars);
+              requestAnimationFrame(fn);
               return;
             }
             if (timerId) return;
             timerId = setTimeout(() => {
               timerId = null;
               lastRunAt = Date.now();
-              requestAnimationFrame(applyAvatars);
+              if (typeof window.__geminiChatApplyAvatars === "function") {
+                requestAnimationFrame(window.__geminiChatApplyAvatars);
+              }
             }, 200);
           };
           window.__geminiChatScheduleApply = scheduleApply;
@@ -1642,8 +2234,24 @@ function setupAvatarController(win) {
             }
           }
 
-          window.addEventListener("scroll", scheduleApply, { capture: true, passive: true });
-          window.addEventListener("click", () => setTimeout(scheduleApply, 160), true);
+          window.addEventListener("scroll", (ev) => {
+            const t = ev && ev.target;
+            if (
+              !t ||
+              t === document ||
+              t === window ||
+              (t.nodeType === 1 && (t.closest('div[data-testid="conversation-view"]') || t.querySelector('div[data-testid="conversation-view"]')))
+            ) {
+              scheduleApply();
+            }
+          }, { capture: true, passive: true });
+          window.addEventListener("click", () => {
+            if (clickTimerId) clearTimeout(clickTimerId);
+            clickTimerId = setTimeout(() => {
+              clickTimerId = null;
+              scheduleApply();
+            }, 160);
+          }, true);
 
           // 监听 React SPA 首次挂载 conversation-view 或切页重建 DOM
           const mountTarget = document.body || document.documentElement;
@@ -1658,6 +2266,438 @@ function setupAvatarController(win) {
 
           setTimeout(scheduleApply, 350);
           setTimeout(scheduleApply, 1200);
+        }
+
+        // ---- 失焦留白彩蛋（Away Easter Egg）：纯视觉覆盖层，绝不篡改 React 原始 textNode ----
+        const ensureAwayStyle = () => {
+          let st = document.getElementById("geminichat-away-style");
+          if (!st && document.head) {
+            st = document.createElement("style");
+            st.id = "geminichat-away-style";
+            document.head.appendChild(st);
+          }
+          if (!st) return;
+          st.textContent = [
+            ".geminichat-away-host {",
+            "  position: relative !important;",
+            "}",
+            ".geminichat-away-host.geminichat-away-masked {",
+            "  color: transparent !important;",
+            "  -webkit-text-fill-color: transparent !important;",
+            "  text-shadow: none !important;",
+            "}",
+            ".geminichat-away-host.geminichat-away-masked > *:not(.geminichat-away-overlay) {",
+            "  opacity: 0 !important;",
+            "}",
+            ".geminichat-away-overlay {",
+            "  position: absolute;",
+            "  inset: 0;",
+            "  display: flex;",
+            "  align-items: center;",
+            "  overflow: hidden;",
+            "  white-space: nowrap;",
+            "  text-overflow: ellipsis;",
+            "  pointer-events: none;",
+            "  z-index: 8;",
+            "  font-weight: 600;",
+            "  letter-spacing: 0.02em;",
+            "  color: #e11d48;",
+            "  -webkit-text-fill-color: #e11d48;",
+            "  text-shadow: 0 0 10px rgba(225, 29, 72, 0.28);",
+            "  transition: opacity 0.14s ease;",
+            "}",
+            'html[data-theme="dark"] .geminichat-away-overlay, body.dark .geminichat-away-overlay, .dark .geminichat-away-overlay {',
+            "  color: #fb7185;",
+            "  -webkit-text-fill-color: #fb7185;",
+            "  text-shadow: 0 0 12px rgba(244, 63, 94, 0.42);",
+            "}",
+            ".geminichat-away-overlay.is-scrambling {",
+            "  font-family: ui-monospace, Consolas, monospace;",
+            "  color: #f43f5e;",
+            "  -webkit-text-fill-color: #f43f5e;",
+            "  text-shadow: -1.5px 0 rgba(34, 211, 238, 0.45), 1.5px 0 rgba(225, 29, 72, 0.72);",
+            "}",
+          ].join("\\n");
+        };
+
+        ensureAwayStyle();
+
+        if (!window.__geminiChatAwayCtrl) {
+          const GLITCH_CHARS = "▓▒░█╬┼×#/?!§∆¥¤";
+          const state = {
+            active: false,
+            mode: "idle",
+            targetText: "",
+            hosts: [],
+            rafId: 0,
+            holdTimer: 0,
+            convSignature: "",
+          };
+
+          const isVisibleRect = (el) => {
+            if (!el || !el.isConnected) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 36 && r.height >= 12 && r.height <= 46 && r.bottom > 0 && r.right > 0;
+          };
+
+          const pickBestTextLeaf = (root) => {
+            if (!root) return null;
+            const candidates = Array.from(root.querySelectorAll("span, div, p, h1, h2, h3, a"));
+            let best = null;
+            let bestScore = -1;
+            for (const node of candidates) {
+              if (node.classList && node.classList.contains("geminichat-away-overlay")) continue;
+              if (node.closest("svg, button[aria-label*='Close' i], input, textarea")) continue;
+              const txt = (node.textContent || "").trim();
+              if (!txt || txt.length > 90) continue;
+              if (!isVisibleRect(node)) continue;
+              const hasDirectText = Array.from(node.childNodes).some(
+                (ch) => ch.nodeType === 3 && (ch.nodeValue || "").trim().length > 0
+              );
+              const r = node.getBoundingClientRect();
+              const score = (hasDirectText ? 100 : 10) + Math.min(80, r.width / 4) - node.children.length * 15;
+              if (score > bestScore) {
+                bestScore = score;
+                best = node;
+              }
+            }
+            if (best) return best;
+            return isVisibleRect(root) && (root.textContent || "").trim() ? root : null;
+          };
+
+          const detectCurrentConvId = () => {
+            const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+            const conv = pickActiveConversationView();
+            if (conv) {
+              const holder = conv.closest("[data-conversation-id]") || document.querySelector("[data-conversation-id]");
+              if (holder) {
+                const m = (holder.getAttribute("data-conversation-id") || "").match(uuidRe);
+                if (m) return m[0];
+              }
+            }
+            const urlM = String(window.location.href || "").match(uuidRe);
+            return urlM ? urlM[0] : "";
+          };
+
+          const findTargetTitleElements = () => {
+            const found = [];
+            const addUnique = (el) => {
+              if (!el || !isVisibleRect(el)) return;
+              for (const existing of found) {
+                if (existing === el || existing.contains(el) || el.contains(existing)) return;
+              }
+              found.push(el);
+            };
+
+            let sidebarTitleText = "";
+            const convId = detectCurrentConvId();
+
+            // 1) 定位左侧边栏当前激活对话标题
+            let sidebarItem = null;
+            if (convId) {
+              const idMatches = Array.from(document.querySelectorAll('[data-conversation-id="' + convId + '"]'));
+              sidebarItem = idMatches.find((n) => {
+                if (n.closest('div[data-testid="conversation-view"]')) return false;
+                const r = n.getBoundingClientRect();
+                return r.left < window.innerWidth * 0.42 && r.height > 14 && r.height < 80;
+              }) || null;
+            }
+            if (!sidebarItem) {
+              const navRoots = Array.from(document.querySelectorAll('aside, nav, [role="navigation"], [data-testid*="sidebar" i], [class*="sidebar" i]'));
+              for (const nav of navRoots) {
+                const activeEl = nav.querySelector('[aria-current="page"], [aria-selected="true"], [data-active="true"], [data-selected="true"], [data-state="active"]');
+                if (activeEl && !activeEl.closest('div[data-testid="conversation-view"]')) {
+                  sidebarItem = activeEl;
+                  break;
+                }
+              }
+            }
+            if (sidebarItem) {
+              const leaf = pickBestTextLeaf(sidebarItem);
+              if (leaf) {
+                sidebarTitleText = (leaf.textContent || "").trim();
+                addUnique(leaf);
+              }
+            }
+
+            // 2) 定位聊天区顶部标题（排除侧边栏、输入框与消息正文）
+            const conv = pickActiveConversationView();
+            const convRect = conv ? conv.getBoundingClientRect() : null;
+            const headerSelectors = [
+              'header [data-testid*="title" i]',
+              '[data-testid*="conversation-title" i]',
+              '[data-testid*="chat-title" i]',
+              '[data-testid*="header" i] h1, [data-testid*="header" i] h2, [data-testid*="header" i] span',
+              'header h1, header h2, header span, header div',
+            ];
+            let headerBest = null;
+            let headerBestScore = -1;
+            const seenHeader = new Set();
+            for (const sel of headerSelectors) {
+              let nodes = [];
+              try { nodes = Array.from(document.querySelectorAll(sel)); } catch (_) {}
+              for (const n of nodes) {
+                if (seenHeader.has(n)) continue;
+                seenHeader.add(n);
+                if (n.classList && n.classList.contains("geminichat-away-overlay")) continue;
+                if (n.closest('div[data-testid="conversation-view"], aside, nav, [role="navigation"], button, input, textarea, [contenteditable="true"]')) continue;
+                if (!isVisibleRect(n)) continue;
+                const r = n.getBoundingClientRect();
+                if (r.top > 92) continue;
+                if (convRect && r.right < convRect.left - 20) continue;
+                const txt = (n.textContent || "").trim();
+                if (!txt || txt.length < 2 || txt.length > 80) continue;
+                if (/^(Antigravity|Workspace|View|Window|File|Edit|Help|Open IDE|Settings)$/i.test(txt)) continue;
+                const hasDirectText = Array.from(n.childNodes).some(
+                  (ch) => ch.nodeType === 3 && (ch.nodeValue || "").trim().length > 0
+                );
+                if (!hasDirectText) continue;
+                let score = 20 + Math.min(60, r.width / 5) - n.children.length * 10;
+                if (sidebarTitleText && txt === sidebarTitleText) score += 200;
+                if (r.left >= (convRect ? convRect.left - 10 : 180)) score += 30;
+                if (score > headerBestScore) {
+                  headerBestScore = score;
+                  headerBest = n;
+                }
+              }
+            }
+            if (headerBest) {
+              addUnique(headerBest);
+            }
+            return found;
+          };
+
+          const clearTimers = () => {
+            if (state.rafId) {
+              cancelAnimationFrame(state.rafId);
+              state.rafId = 0;
+            }
+            if (state.holdTimer) {
+              clearTimeout(state.holdTimer);
+              state.holdTimer = 0;
+            }
+          };
+
+          const cleanupNow = () => {
+            clearTimers();
+            for (const item of state.hosts) {
+              try {
+                if (item.overlay && item.overlay.parentNode) {
+                  item.overlay.parentNode.removeChild(item.overlay);
+                }
+                if (item.el && item.el.classList) {
+                  item.el.classList.remove("geminichat-away-host", "geminichat-away-masked");
+                }
+              } catch (_) {}
+            }
+            state.hosts = [];
+            state.active = false;
+            state.mode = "idle";
+            state.targetText = "";
+          };
+
+          const ensureOverlaysAttached = () => {
+            const targets = findTargetTitleElements();
+            if (targets.length === 0) return [];
+            const nextHosts = [];
+            for (const el of targets) {
+              const origText = (el.textContent || "").trim();
+              let ov = el.querySelector(":scope > .geminichat-away-overlay");
+              if (!ov) {
+                ov = document.createElement("span");
+                ov.className = "geminichat-away-overlay";
+                ov.setAttribute("aria-hidden", "true");
+                el.appendChild(ov);
+              }
+              el.classList.add("geminichat-away-host", "geminichat-away-masked");
+              nextHosts.push({ el, overlay: ov, origText });
+            }
+            // 移除不再命中的旧宿主
+            for (const old of state.hosts) {
+              if (!targets.includes(old.el)) {
+                try {
+                  if (old.overlay && old.overlay.parentNode) old.overlay.parentNode.removeChild(old.overlay);
+                  if (old.el && old.el.classList) old.el.classList.remove("geminichat-away-host", "geminichat-away-masked");
+                } catch (_) {}
+              }
+            }
+            state.hosts = nextHosts;
+            return nextHosts;
+          };
+
+          const buildScrambledText = (fromText, toText, p, seedTick) => {
+            const targetLen = Math.max(4, Math.round(fromText.length + (toText.length - fromText.length) * p));
+            const out = [];
+            for (let i = 0; i < targetLen; i += 1) {
+              const lockAt = i / Math.max(1, targetLen);
+              if (p > lockAt + 0.16 && i < toText.length) {
+                out.push(toText[i]);
+              } else {
+                const idx = Math.abs((i * 17 + seedTick * 7 + Math.floor(p * 31)) % GLITCH_CHARS.length);
+                out.push(GLITCH_CHARS[idx]);
+              }
+            }
+            return out.join("");
+          };
+
+          const runRevealAnimation = (text, durationMs, onDone) => {
+            clearTimers();
+            const hosts = ensureOverlaysAttached();
+            if (hosts.length === 0) {
+              cleanupNow();
+              return;
+            }
+            state.active = true;
+            state.targetText = text;
+            state.convSignature = detectCurrentConvId();
+
+            if (durationMs <= 0) {
+              for (const h of hosts) {
+                h.overlay.classList.remove("is-scrambling");
+                h.overlay.textContent = text;
+              }
+              if (typeof onDone === "function") onDone();
+              return;
+            }
+
+            const startAt = performance.now();
+            let tick = 0;
+            const step = (now) => {
+              const p = Math.min(1, (now - startAt) / durationMs);
+              tick += 1;
+              for (const h of state.hosts) {
+                if (!h.el.isConnected) continue;
+                if (p < 1) {
+                  h.overlay.classList.add("is-scrambling");
+                  h.overlay.textContent = buildScrambledText(h.origText, text, p, tick);
+                } else {
+                  h.overlay.classList.remove("is-scrambling");
+                  h.overlay.textContent = text;
+                }
+              }
+              if (p < 1) {
+                state.rafId = requestAnimationFrame(step);
+              } else {
+                state.rafId = 0;
+                if (typeof onDone === "function") onDone();
+              }
+            };
+            state.rafId = requestAnimationFrame(step);
+          };
+
+          const runRetractAnimation = (durationMs = 380) => {
+            if (!state.active || state.hosts.length === 0) {
+              cleanupNow();
+              return;
+            }
+            clearTimers();
+            state.mode = "retracting";
+            const startAt = performance.now();
+            let tick = 0;
+            const step = (now) => {
+              const p = Math.min(1, (now - startAt) / durationMs);
+              tick += 1;
+              for (const h of state.hosts) {
+                if (!h.el.isConnected) continue;
+                h.overlay.classList.add("is-scrambling");
+                h.overlay.textContent = buildScrambledText(state.targetText, h.origText, p, tick);
+                if (p > 0.72) {
+                  h.overlay.style.opacity = String(Math.max(0, (1 - p) / 0.28).toFixed(3));
+                }
+              }
+              if (p < 1) {
+                state.rafId = requestAnimationFrame(step);
+              } else {
+                cleanupNow();
+              }
+            };
+            state.rafId = requestAnimationFrame(step);
+          };
+
+          // 切换对话或开始输入时立即优雅撤回，杜绝红字残留串页
+          window.addEventListener("keydown", () => {
+            if (state.active && state.mode !== "retracting") {
+              runRetractAnimation(260);
+            }
+          }, true);
+          window.addEventListener("click", () => {
+            if (!state.active || state.mode === "retracting") return;
+            setTimeout(() => {
+              const nowConv = detectCurrentConvId();
+              if (state.active && nowConv && state.convSignature && nowConv !== state.convSignature) {
+                cleanupNow();
+              }
+            }, 120);
+          }, true);
+
+          window.__geminiChatAwayCtrl = {
+            showBackground(text) {
+              state.mode = "away";
+              runRevealAnimation(text, 340, null);
+            },
+            updateBackground(text) {
+              if (!state.active) {
+                state.mode = "away";
+                runRevealAnimation(text, 320, null);
+                return;
+              }
+              state.targetText = text;
+              for (const h of state.hosts) {
+                if (h.overlay) h.overlay.textContent = text;
+              }
+            },
+            onWindowFocus(holdMs = 2200, flashbackText = "", flashbackMs = 850) {
+              if (!state.active || state.mode === "retracting") return;
+              state.mode = "caught";
+              if (state.holdTimer) clearTimeout(state.holdTimer);
+              const safeHold = Math.max(800, Math.min(8000, Number(holdMs) || 2200));
+              const fbText = typeof flashbackText === "string" ? flashbackText.trim() : "";
+              const safeFbMs = Math.max(400, Math.min(2000, Number(flashbackMs) || 850));
+              state.holdTimer = setTimeout(() => {
+                state.holdTimer = 0;
+                if (fbText && state.active && state.mode !== "retracting") {
+                  state.mode = "flashback";
+                  runRevealAnimation(fbText, 200, () => {
+                    state.holdTimer = setTimeout(() => {
+                      state.holdTimer = 0;
+                      runRetractAnimation(360);
+                    }, safeFbMs);
+                  });
+                } else {
+                  runRetractAnimation(380);
+                }
+              }, safeHold);
+            },
+            preview(text, holdMs = 2200, flashbackText = "", flashbackMs = 850) {
+              state.mode = "preview";
+              const safeHold = Math.max(800, Math.min(8000, Number(holdMs) || 2200));
+              const fbText = typeof flashbackText === "string" ? flashbackText.trim() : "";
+              const safeFbMs = Math.max(400, Math.min(2000, Number(flashbackMs) || 850));
+              runRevealAnimation(text, 360, () => {
+                state.holdTimer = setTimeout(() => {
+                  state.holdTimer = 0;
+                  if (fbText && state.active && state.mode !== "retracting") {
+                    state.mode = "flashback";
+                    runRevealAnimation(fbText, 200, () => {
+                      state.holdTimer = setTimeout(() => {
+                        state.holdTimer = 0;
+                        runRetractAnimation(360);
+                      }, safeFbMs);
+                    });
+                  } else {
+                    runRetractAnimation(380);
+                  }
+                }, safeHold);
+              });
+            },
+            clear: cleanupNow,
+          };
+        }
+
+        if (!cfg.awayEasterEgg || !cfg.awayEasterEgg.enabled) {
+          if (window.__geminiChatAwayCtrl && typeof window.__geminiChatAwayCtrl.clear === "function") {
+            window.__geminiChatAwayCtrl.clear();
+          }
         }
 
         applyAvatars();
@@ -1707,10 +2747,174 @@ function setupAvatarController(win) {
     syncToRenderer(cfg, resolveAllAvatarUrls(cfg));
   };
 
+  // SPA 页内切换会话无需重复向渲染进程灌入整段引导脚本与 Base64 头像，仅轻量触发一次重扫即可
+  const onDidNavigateInPage = () => {
+    if (!win || win.isDestroyed() || !targetWc || targetWc.isDestroyed()) {
+      return;
+    }
+    void targetWc
+      .executeJavaScript(
+        'if (window.__geminiChatScheduleApply) { window.__geminiChatScheduleApply(); true; } else { false; }'
+      )
+      .then((alreadyMounted) => {
+        if (!alreadyMounted) {
+          onDidFinishLoad();
+        }
+      })
+      .catch(() => {});
+  };
+
+  // ---- 主进程彩蛋状态机（固定 3/10/30 分钟三阶 + 2/3 阶切回 0.85s 回神闪回）----
+  let latestAwayCfg = normalizeAwayEasterEggConfig(loadConfig().awayEasterEgg);
+  let blurredAt = 0;
+  let awayActive = false;
+  let awayLastTier = 0;
+  let awayCurrentTemplate = "";
+  let awayTimer = null;
+  let blurConfirmTimer = null;
+
+  const clearAwayTimers = () => {
+    if (awayTimer) {
+      clearTimeout(awayTimer);
+      awayTimer = null;
+    }
+    if (blurConfirmTimer) {
+      clearTimeout(blurConfirmTimer);
+      blurConfirmTimer = null;
+    }
+  };
+
+  const isAnyAppWindowFocused = () => {
+    try {
+      if (win && !win.isDestroyed() && typeof win.isFocused === "function" && win.isFocused()) {
+        return true;
+      }
+      if (electron.BrowserWindow && typeof electron.BrowserWindow.getAllWindows === "function") {
+        for (const w of electron.BrowserWindow.getAllWindows()) {
+          if (w && !w.isDestroyed() && typeof w.isFocused === "function" && w.isFocused()) {
+            return true;
+          }
+        }
+      }
+      if (electron.BaseWindow && typeof electron.BaseWindow.getAllWindows === "function") {
+        for (const w of electron.BaseWindow.getAllWindows()) {
+          if (w && !w.isDestroyed() && typeof w.isFocused === "function" && w.isFocused()) {
+            return true;
+          }
+        }
+      }
+    } catch (_) {
+      // Fallback
+    }
+    return false;
+  };
+
+  const evalInRenderer = (js) => {
+    if (!win || win.isDestroyed() || !targetWc || targetWc.isDestroyed()) return;
+    void targetWc.executeJavaScript(js).catch(() => {});
+  };
+
+  const scheduleAwayTick = () => {
+    clearAwayTimers();
+    if (!latestAwayCfg || !latestAwayCfg.enabled || !blurredAt) return;
+    const elapsedMs = Date.now() - blurredAt;
+    const thresholdMs = AWAY_TIER_THRESHOLDS[0] * 60 * 1000;
+    const delayMs = elapsedMs < thresholdMs
+      ? Math.max(500, thresholdMs - elapsedMs)
+      : Math.max(1000, 60000 - (elapsedMs % 60000));
+
+    awayTimer = setTimeout(() => {
+      awayTimer = null;
+      if (!latestAwayCfg || !latestAwayCfg.enabled || !blurredAt || isAnyAppWindowFocused()) {
+        return;
+      }
+      const mins = Math.max(
+        AWAY_TIER_THRESHOLDS[0],
+        Math.floor((Date.now() - blurredAt) / 60000)
+      );
+      const nextTier = mins >= AWAY_TIER_THRESHOLDS[2] ? 3 : mins >= AWAY_TIER_THRESHOLDS[1] ? 2 : 1;
+      if (!awayActive || nextTier !== awayLastTier) {
+        const picked = pickAwayEasterEggMessage(latestAwayCfg, mins, nextTier);
+        awayActive = true;
+        awayLastTier = picked.tier;
+        awayCurrentTemplate = picked.template;
+        evalInRenderer(
+          `window.__geminiChatAwayCtrl && window.__geminiChatAwayCtrl.showBackground(${JSON.stringify(picked.text)});`
+        );
+      } else if (awayCurrentTemplate && awayCurrentTemplate.includes("{x}")) {
+        // 同阶内仅当当前句含 {x} 时动态更新分钟数，避免每分钟切换人设
+        const refreshed = awayCurrentTemplate.split("{x}").join(String(mins));
+        evalInRenderer(
+          `window.__geminiChatAwayCtrl && window.__geminiChatAwayCtrl.updateBackground(${JSON.stringify(refreshed)});`
+        );
+      }
+      scheduleAwayTick();
+    }, delayMs);
+  };
+
+  const handleWindowBlur = () => {
+    if (!latestAwayCfg || !latestAwayCfg.enabled) return;
+    if (blurConfirmTimer) clearTimeout(blurConfirmTimer);
+    // 延迟 250ms 复核，避免窗口间切换（如打开插件侧边栏设置窗）误判为离开应用
+    blurConfirmTimer = setTimeout(() => {
+      blurConfirmTimer = null;
+      if (!latestAwayCfg || !latestAwayCfg.enabled || isAnyAppWindowFocused()) return;
+      if (!blurredAt) {
+        blurredAt = Date.now();
+        awayActive = false;
+        awayLastTier = 0;
+        awayCurrentTemplate = "";
+      }
+      scheduleAwayTick();
+    }, 250);
+  };
+
+  const handleWindowFocus = () => {
+    clearAwayTimers();
+    if (!blurredAt) return;
+    const wasAway = awayActive;
+    const triggeredTier = awayLastTier;
+    const elapsedMins = Math.floor((Date.now() - blurredAt) / 60000);
+    blurredAt = 0;
+    awayActive = false;
+    awayLastTier = 0;
+    awayCurrentTemplate = "";
+
+    if (!latestAwayCfg || !latestAwayCfg.enabled) {
+      evalInRenderer("window.__geminiChatAwayCtrl && window.__geminiChatAwayCtrl.clear();");
+      return;
+    }
+
+    if (wasAway) {
+      const useFlashback = triggeredTier >= 2;
+      const holdMs = useFlashback ? AWAY_FLASHBACK_HOLD_MS : AWAY_TIER1_HOLD_MS;
+      const fbText = useFlashback ? pickAwayReturnFlashback() : "";
+      evalInRenderer(
+        `window.__geminiChatAwayCtrl && window.__geminiChatAwayCtrl.onWindowFocus(${holdMs}, ${JSON.stringify(fbText)}, ${AWAY_FLASHBACK_DURATION_MS});`
+      );
+    } else if (elapsedMins >= AWAY_TIER_THRESHOLDS[0]) {
+      // 休眠唤醒等场景下定时器尚未触发但已满 3 分钟：切回瞬间直接演出
+      const picked = pickAwayEasterEggMessage(latestAwayCfg, elapsedMins, null);
+      const useFlashback = picked.tier >= 2;
+      const holdMs = useFlashback ? AWAY_FLASHBACK_HOLD_MS : AWAY_TIER1_HOLD_MS;
+      const fbText = useFlashback ? pickAwayReturnFlashback() : "";
+      evalInRenderer(
+        `window.__geminiChatAwayCtrl && window.__geminiChatAwayCtrl.preview(${JSON.stringify(picked.text)}, ${holdMs}, ${JSON.stringify(fbText)}, ${AWAY_FLASHBACK_DURATION_MS});`
+      );
+    }
+  };
+
+  if (win && typeof win.on === "function") {
+    win.on("blur", handleWindowBlur);
+    win.on("focus", handleWindowFocus);
+    win.on("minimize", handleWindowBlur);
+    win.on("restore", handleWindowFocus);
+  }
+
   if (targetWc && !targetWc.isDestroyed()) {
     targetWc.on("console-message", onConsoleMessage);
     targetWc.on("did-finish-load", onDidFinishLoad);
-    targetWc.on("did-navigate-in-page", onDidFinishLoad);
+    targetWc.on("did-navigate-in-page", onDidNavigateInPage);
     if (!targetWc.isLoading() && isRealAppUrl(targetWc.getURL())) {
       const cfg = loadConfig();
       syncToRenderer(cfg, resolveAllAvatarUrls(cfg));
@@ -1719,13 +2923,63 @@ function setupAvatarController(win) {
 
   return {
     applyConfig(nextCfg, preResolvedAvatars) {
-      syncToRenderer(nextCfg, preResolvedAvatars);
+      latestAwayCfg = normalizeAwayEasterEggConfig(nextCfg && nextCfg.awayEasterEgg);
+      if (!latestAwayCfg.enabled) {
+        clearAwayTimers();
+        blurredAt = 0;
+        awayActive = false;
+        awayLastTier = 0;
+        awayCurrentTemplate = "";
+      }
+      if (!win || win.isDestroyed() || !targetWc || targetWc.isDestroyed()) {
+        return;
+      }
+      const avatars = preResolvedAvatars || resolveAllAvatarUrls(nextCfg);
+      const lightweightPayload = JSON.stringify({
+        enabled: nextCfg.enabled !== false,
+        speakerName: nextCfg.speakerName || "Gemini",
+        showModelName: nextCfg.showModelName !== false,
+        perModelEnabled: Boolean(nextCfg.perModelEnabled),
+        modelSettings: nextCfg.modelSettings || {},
+        defaultAvatarUrl: avatars.defaultAvatarUrl,
+        claudeDefaultAvatarUrl: avatars.claudeDefaultAvatarUrl,
+        hasCustomDefaultAvatar: Boolean(avatars.hasCustomDefaultAvatar),
+        modelAvatarUrls: avatars.modelAvatarUrls,
+        awayEasterEgg: normalizeAwayEasterEggConfig(nextCfg.awayEasterEgg),
+      });
+      void targetWc
+        .executeJavaScript(
+          `(() => {
+            if (!window.__geminiChatObserverInstalled || typeof window.__geminiChatApplyAvatars !== "function") return false;
+            window.__geminiChatAvatarCfg = ${lightweightPayload};
+            if (!window.__geminiChatAvatarCfg.awayEasterEgg || !window.__geminiChatAvatarCfg.awayEasterEgg.enabled) {
+              if (window.__geminiChatAwayCtrl && typeof window.__geminiChatAwayCtrl.clear === "function") {
+                window.__geminiChatAwayCtrl.clear();
+              }
+            }
+            window.__geminiChatApplyAvatars();
+            return true;
+          })()`
+        )
+        .then((handled) => {
+          if (!handled) {
+            syncToRenderer(nextCfg, avatars);
+          }
+        })
+        .catch(() => {});
     },
     dispose() {
+      clearAwayTimers();
       try {
+        if (win && !win.isDestroyed() && typeof win.off === "function") {
+          win.off("blur", handleWindowBlur);
+          win.off("focus", handleWindowFocus);
+          win.off("minimize", handleWindowBlur);
+          win.off("restore", handleWindowFocus);
+        }
         if (!win.isDestroyed() && targetWc && !targetWc.isDestroyed()) {
           targetWc.off("did-finish-load", onDidFinishLoad);
-          targetWc.off("did-navigate-in-page", onDidFinishLoad);
+          targetWc.off("did-navigate-in-page", onDidNavigateInPage);
           targetWc.off("console-message", onConsoleMessage);
         }
       } catch (_) {
@@ -1838,11 +3092,11 @@ function attachGeminiChatAvatar() {
   });
 
   // 关键：Antigravity 2.34.0 使用 BaseWindow + WebContentsView，不触发 browser-window-created，
-  // 通过 web-contents-created + 下一 tick 扫描 Hub 窗口精确挂载到 hubWcv。
+  // 通过 web-contents-created + 下一 tick 扫描 Hub 窗口精确挂载到 hubWcv；使用 once 避免永久累积监听器。
   electron.app.on("web-contents-created", (_event, wc) => {
     setImmediate(scanAndAttachHubWindows);
-    if (wc && typeof wc.on === "function" && !(typeof wc.isDestroyed === "function" && wc.isDestroyed())) {
-      wc.on("did-finish-load", scanAndAttachHubWindows);
+    if (wc && typeof wc.once === "function" && !(typeof wc.isDestroyed === "function" && wc.isDestroyed())) {
+      wc.once("did-finish-load", scanAndAttachHubWindows);
     }
   });
 

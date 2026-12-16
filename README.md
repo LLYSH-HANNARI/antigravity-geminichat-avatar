@@ -1,54 +1,80 @@
-# Antigravity GeminiChat Avatar (v2.0.0)
+# Antigravity GeminiChat Avatar
 
-为 **Antigravity 2.0** 对话流中的 AI 回复提供 **Discord 两栏式圆形头像、按模型单独配置、会话名字固化** 以及 **原生 Sidecar 控制面板** 的独立插件项目。
+<p align="center">
+  <img src="./assets/gemini-svg.svg" alt="sleeping Gemini" />
+</p>
 
-采用独立 Rust 安装器 + ASAR 轻量引导垫片（`dist/main.js` + `dist/geminiChatAvatar.js`），可与其他 Antigravity 插件及补丁项目**零冲突共存运行**。
+给 Antigravity 2.0 的对话界面加上左侧圆形头像、自定义昵称和模型标签，所有设置直接放在右侧插件面板里，不用切弹窗也不用手动改配置。
 
-## 第一步：安装指南
+插件通过独立的安装程序部署，和其他常见的 Antigravity 插件/补丁可以一起装，不会互相顶掉。
 
-### 方式一：独立安装包（推荐）
+> [!IMPORTANT]
+> ### 免责声明
+> 1. **Gemini 与 Claude 形象来源声明**：本项目内置的默认 Gemini 与 Claude 视觉形象仅出于作者个人喜好选用，与 Google、Anthropic 均无关联，亦未获得其官方认可或授权；上述形象原案出自哔哩哔哩（Bilibili）UP 主 **ZipZipPipe**，相关美术版权归原作者所有。
+> 2. **第三方非官方属性**：本项目为个人及社区开源的第三方定制增强插件，与 Google / Google Antigravity、Anthropic 及其附属机构无任何官方合作、代理、关联或商业从属关系；本项目未获得上述机构的任何官方授权、背书、认证或许可，亦未接受任何官方或第三方机构的赞助。
+> 3. **无官方专有源码**：本项目的 Rust 安装管理引擎、本地 Sidecar 控制面板服务、ASAR 引导垫片以及前端界面注入逻辑均由作者独立设计与编写，不包含上述公司的任何官方闭源商业代码、受保护源码或专有二进制资产。
+> 4. **风险自负**：本项目仅供前端工程交流、交互设计探索与个人学习研究使用。安装过程会修改本地 Antigravity 客户端的 `app.asar` 以挂载前端界面，使用者在安装、运行或注入前需自行评估对本地软件运行环境的潜在影响，作者不对任何软件异常或使用后果承担担保责任；如需恢复官方原版，执行卸载即可还原。
 
-1. 前往 [**GitHub Releases**](https://github.com/LLYSH-HANNARI/antigravity-geminichat-avatar/releases/latest) 下载对应平台安装包，或使用本地编译产物 `installer/target/release/ag-geminichat-avatar.exe`：
-   - Windows x64：`ag-geminichat-avatar-win-x64.exe`
-   - macOS Apple Silicon：`ag-geminichat-avatar-macos-arm64`
-   - macOS Intel：`ag-geminichat-avatar-macos-x64`
-   - Linux x64：`ag-geminichat-avatar-linux-x64`
-2. **Windows 用户**：双击运行或命令行执行 `ag-geminichat-avatar.exe install`，程序将自动部署插件至 `%USERPROFILE%\.gemini\config\plugins\antigravity-geminichat-avatar\` 并就地注入 `app.asar`。
-3. **macOS / Linux 用户**：
-   ```bash
-   chmod +x ag-geminichat-avatar-*
-   ./ag-geminichat-avatar-* install
-   ```
+## 安装
 
-### 方式二：开发者本地热加载模式
+- **已验证版本**：Antigravity Desktop **2.40.1**（兼容 2.34.0+，仅支持桌面端）
 
-在仓库根目录双击运行 [`scripts/install.bat`](scripts/install.bat)（会打包运行时并调用 `ag-geminichat-avatar.exe install --dev "%CD%"`）。
+去 [Releases](https://github.com/LLYSH-HANNARI/antigravity-geminichat-avatar/releases/latest) 下载对应系统的可执行文件：
 
-## 核心特性
+- Windows (x64): `ag-geminichat-avatar-win-x64.exe`
+- macOS (Apple Silicon): `ag-geminichat-avatar-macos-arm64`
+- macOS (Intel): `ag-geminichat-avatar-macos-x64`
+- Linux (x64): `ag-geminichat-avatar-linux-x64`
 
-- **原生 Sidecar 控制面板（`Overview → Plugins → 对话头像`）**：
-  - 自动跟随 Antigravity 深色 / 浅色主题，无额外遮挡弹窗；
-  - 支持拖放或点击上传 PNG / JPG / WebP / GIF 图片替换默认头像（托管至 `%APPDATA%/Antigravity/geminichat-avatar/avatars/`，原图移动或删除不失效）；
-  - 固定 `50px` Discord 风格圆形头像与大号名称展示，并支持**模型名称开关**（实时显隐 AI 名字下方的模型胶囊标签）。
-- **「单独设置」按基础模型独立配置**：
-  - 自动扫描本地会话 `.db` 生成基础模型列表（自动合并 `Low / Medium / High / XHigh` 等思考等级，例如 `Gemini 4 Neon`、`Claude Opus 5.5`）；
-  - 支持刷新模型列表及手动添加自定义模型，每个模型可独立设置**专属头像**与**专属显示名称**。
-- **名字修改与会话轮次固化**：
-  - 支持将全局或单模型名称修改为任意自定义昵称；
-  - **装插件前的历史对话**默认显示 `Gemini`；**装插件后产生的每条 AI 回复**会在首次出现时将当时的名字固化到 `session-names.json` 中，后续改名绝不影响历史会话。
-- **12 小时自动同步更新 & 双保险自愈**：
-  - 后台每 12 小时自动监听 `LLYSH-HANNARI/antigravity-geminichat-avatar` GitHub Release（自动继承系统代理并支持镜像前缀），校验更新后弹出原生系统通知；
-  - 通过 `SessionStart` hook 与纯内存 `electron-updater` 接力监听，在官方客户端更新后自动就地重注入。
-- **精确二次确认卸载**：
-  - 面板最底部提供红色卸载按钮，弹窗二次确认（默认勾选同时清除自定义头像与历史配置）；
-  - 卸载逻辑与命令行 `ag-geminichat-avatar uninstall` 完全一致，**只剥离本插件，绝不误伤其他插件**。
+**Windows**：直接双击运行，按提示选安装就行；也可以在终端里跑 `ag-geminichat-avatar-win-x64.exe install`。
 
-## 常用命令行
+**macOS / Linux**：
+
+```bash
+chmod +x ag-geminichat-avatar-*
+./ag-geminichat-avatar-* install
+```
+
+装完重启 Antigravity，在右侧 `Overview → Plugins → 对话头像` 就能打开设置面板。
+
+## 能做什么
+
+- **自动区分默认头像，也支持自己换图**
+  没上传自定义头像时，Gemini 默认用内置 Gemini 头像，Claude 模型会自动切换成 Claude 头像。想换图直接在面板里点选或拖进去（支持 PNG / JPG / WebP / GIF），换图或重置时会自动清掉旧文件，不会越积越多。
+- **按模型单独配头像和名字**
+  开启「单独设置」后会自动扫描本地用过的活跃模型，自动合并同一模型的不同思考档位（Low / Medium / High / XHigh）及 `-tiered-` 路由变体，并过滤已下线的旧版 3.x Flash 模型，方便为每个模型分别配置头像和称呼。
+- **改名只影响新回复**
+  装插件之前的旧对话默认保持 `Gemini`；装好之后的每条回复都会记住当时用的名字，之后再改名不会把历史记录一起改掉。名字下方默认显示这条回复实际用到的模型名称，不需要可以在面板里关掉。
+- **自动检查更新 & 客户端升级后恢复**
+  后台每 12 小时查一次 GitHub Release（自动走系统代理，国内也可以填镜像前缀），下好新版本会发系统通知，点一下即可重启生效。如果 Antigravity 客户端自己升级冲掉了引导补丁，一般会在下次开对话时自动补回，也可以在面板里点「修复 ASAR 引导」手动恢复。
+- **随时干净卸载**
+  面板底部有卸载按钮，确认弹窗里可以自己选是否保留上传过的头像和配置。卸载只清理这个插件自己的改动，不影响其他插件。
+- **一点小东西**
+  面板里藏了个叫「视线之外」的开关，默认关着。有兴趣的话可以打开感受一下，这里就不剧透了。
+
+<details>
+<summary>开发模式与常用命令行</summary>
+
+### 本地源码热加载（Windows）
+
+克隆仓库后直接双击 [`scripts/install.bat`](scripts/install.bat)，会自动打包运行时、编译安装器并以 `--dev` 模式挂载当前仓库。
+
+如需手动打包与测试：
+
+```bash
+npm run check
+npm run test-installer
+npm run build-installer
+```
+
+### CLI 子命令
 
 ```bash
 ag-geminichat-avatar install [--dev <repo>] [--no-relaunch]
-ag-geminichat-avatar uninstall [--keep-config]
 ag-geminichat-avatar repair
 ag-geminichat-avatar update [--force]
 ag-geminichat-avatar status
+ag-geminichat-avatar uninstall [--keep-config]
 ```
+
+</details>
