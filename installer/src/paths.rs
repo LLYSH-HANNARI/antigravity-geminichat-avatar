@@ -390,23 +390,28 @@ mod tests {
 
     #[test]
     fn delete_guard_blocks_parent_and_other_plugins() {
-        assert!(is_safe_plugin_dir_to_delete(Path::new(
-            r"C:\Users\Test\.gemini\config\plugins\antigravity-geminichat-avatar"
-        )));
-        assert!(!is_safe_plugin_dir_to_delete(Path::new(
-            r"C:\Users\Test\.gemini\config\plugins"
-        )));
-        assert!(!is_safe_plugin_dir_to_delete(Path::new(
-            r"C:\Users\Test\.gemini\config\plugins\antigravity-shittim-chest"
-        )));
-        assert!(!is_safe_plugin_dir_to_delete(Path::new(
-            r"C:\Users\Test\.gemini\config\plugins\antigravity-effort-slider"
-        )));
-        assert!(is_safe_user_data_dir_to_delete(Path::new(
-            r"C:\Users\Test\AppData\Roaming\Antigravity\geminichat-avatar"
-        )));
-        assert!(!is_safe_user_data_dir_to_delete(Path::new(
-            r"C:\Users\Test\AppData\Roaming\Antigravity"
-        )));
+        let plugins_dir = PathBuf::from("test-home")
+            .join(".gemini")
+            .join("config")
+            .join("plugins");
+        assert!(is_safe_plugin_dir_to_delete(
+            &plugins_dir.join("antigravity-geminichat-avatar")
+        ));
+        assert!(!is_safe_plugin_dir_to_delete(&plugins_dir));
+        assert!(!is_safe_plugin_dir_to_delete(
+            &plugins_dir.join("antigravity-shittim-chest")
+        ));
+        assert!(!is_safe_plugin_dir_to_delete(
+            &plugins_dir.join("antigravity-effort-slider")
+        ));
+
+        let antigravity_dir = PathBuf::from("test-home")
+            .join("AppData")
+            .join("Roaming")
+            .join("Antigravity");
+        assert!(is_safe_user_data_dir_to_delete(
+            &antigravity_dir.join("geminichat-avatar")
+        ));
+        assert!(!is_safe_user_data_dir_to_delete(&antigravity_dir));
     }
 }
