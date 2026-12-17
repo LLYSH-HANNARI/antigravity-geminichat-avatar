@@ -8,6 +8,24 @@
 
 插件通过独立的安装程序部署，和其他常见的 Antigravity 插件/补丁可以一起装，不会互相顶掉。
 
+## 在线演示
+
+点击下方预览图或直接访问 **[在线演示页面](https://llysh-hannari.github.io/antigravity-geminichat-avatar/)**，查看仿真 Antigravity 2.0 对话流与亮 / 暗双主题效果：
+
+<p align="center">
+  <a href="https://llysh-hannari.github.io/antigravity-geminichat-avatar/" target="_blank">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./assets/demo-preview-dark.gif" />
+      <source media="(prefers-color-scheme: light)" srcset="./assets/demo-preview-light.gif" />
+      <img src="./assets/demo-preview-light.gif" alt="GeminiChat Avatar 在线演示预览（点击查看交互演示页）" width="880" />
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <sub>预览图随 GitHub 浅色 / 暗色主题自动切换 · <a href="./assets/demo-preview-light.gif">白天版 GIF</a> · <a href="./assets/demo-preview-dark.gif">黑夜版 GIF</a></sub>
+</p>
+
 > [!IMPORTANT]
 > ### 免责声明
 > 1. **Gemini 与 Claude 形象来源声明**：本项目内置的默认 Gemini 与 Claude 视觉形象仅出于作者个人喜好选用，与 Google、Anthropic 均无关联，亦未获得其官方认可或授权；上述形象原案出自哔哩哔哩（Bilibili）UP 主 **ZipZipPipe**，相关美术版权归原作者所有。
@@ -39,12 +57,14 @@ chmod +x ag-geminichat-avatar-*
 
 ## 能做什么
 
-- **自动区分默认头像，也支持自己换图**
-  没上传自定义头像时，Gemini 默认用内置 Gemini 头像，Claude 模型会自动切换成 Claude 头像。想换图直接在面板里点选或拖进去（支持 PNG / JPG / WebP / GIF），换图或重置时会自动清掉旧文件，不会越积越多。
+- **Gemini 与 Claude 默认头像独立设置，互不覆盖**
+  没上传自定义头像时，Gemini 默认用内置 Gemini 头像，Claude 模型自动切换成内置 Claude 头像。面板中支持分别点击或拖入图片独立设置 Gemini 与 Claude 默认头像（支持 PNG / JPG / WebP / GIF），换图或重置时会自动清理孤儿旧文件，不会越积越多。
 - **按模型单独配头像和名字**
-  开启「单独设置」后会自动扫描本地用过的活跃模型，自动合并同一模型的不同思考档位（Low / Medium / High / XHigh）及 `-tiered-` 路由变体，并过滤已下线的旧版 3.x Flash 模型，方便为每个模型分别配置头像和称呼。
+  开启「单独设置」后会自动合并现役主力模型预设（`Gemini 4 Neon / Hydrogen / Carbon`、`Claude Opus 5.5 / Sonnet 5.5`）与本地活跃会话模型，自动合并同一模型的不同思考档位（Low / Medium / High / XHigh）及 `-tiered-` 路由变体，并过滤已下线的 `Argon`、`Gemini 3.x Flash`、`Claude 4.x` 及内部路由模型。
 - **改名只影响新回复**
   装插件之前的旧对话默认保持 `Gemini`；装好之后的每条回复都会记住当时用的名字，之后再改名不会把历史记录一起改掉。名字下方默认显示这条回复实际用到的模型名称，不需要可以在面板里关掉。
+- **自动双语适配**
+  设置面板、系统更新通知与隐藏彩蛋句库均会随系统语言自动切换中文 / 英文。
 - **自动检查更新 & 客户端升级后恢复**
   后台每 12 小时查一次 GitHub Release（自动走系统代理，国内也可以填镜像前缀），下好新版本会发系统通知，点一下即可重启生效。如果 Antigravity 客户端自己升级冲掉了引导补丁，一般会在下次开对话时自动补回，也可以在面板里点「修复 ASAR 引导」手动恢复。
 - **随时干净卸载**
@@ -78,3 +98,10 @@ ag-geminichat-avatar uninstall [--keep-config]
 ```
 
 </details>
+
+## 开源许可
+
+本项目源代码采用 [MIT License](./LICENSE) 开源许可。
+
+> 内置默认头像素材（`DefaultAvatar_Gemini.jpg`、`DefaultAvatar_Claude.jpg`）原案美术版权归哔哩哔哩（Bilibili）UP 主 **ZipZipPipe** 所有，不在上述 MIT 开源许可授权范围内。
+

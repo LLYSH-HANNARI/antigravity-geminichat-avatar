@@ -31,3 +31,6 @@ desktop.ini
 installer/target/
 installer/embedded/geminichat-avatar-runtime.zip
 dist-release/
+
+# 忽略本地版本日志目录（不上传）
+docs/

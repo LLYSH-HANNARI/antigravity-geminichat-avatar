@@ -90,6 +90,63 @@ const AWAY_RETURN_FLASHBACK_POOL = [
   "抓到你了",
 ];
 
+/** 英文对等三阶句库（自然细腻、带轻醋与撒娇感，含少量不带 {x} 的自然句） */
+const AWAY_TIER_POOLS_EN = [
+  [
+    "Gone for {x} minutes—what are you up to?",
+    "{x} minutes have slipped by already.",
+    "It's been {x} minutes. Still busy?",
+    "Away for {x} minutes now.",
+    "{x} minutes already. Not that I'm waiting or anything.",
+    "{x} minutes—I'm keeping track for you.",
+    "{x} minutes in, getting a little sleepy.",
+    "Minute {x}. It's so quiet in here.",
+    "Still busy? I'm right here.",
+    "Keeping the window open till you're back.",
+  ],
+  [
+    "Off somewhere else for {x} minutes—still not done chatting?",
+    "{x} minutes gone, and this window's still open.",
+    "Waited {x} minutes. I've been here the whole time, you know.",
+    "{x} minutes already. Where did you wander off to?",
+    "Away for {x} minutes—say hi when you get back.",
+    "You owe me {x} minutes. How are you making it up to me?",
+    "Held on for {x} minutes. Still waiting for you.",
+    "Counted all the way to minute {x}.",
+    "Gone so long—is it really more fun over there?",
+    "Go handle your stuff, just don't forget to check back in.",
+  ],
+  [
+    "{x} minutes already... are you looking at someone else?",
+    "Gone for {x} minutes. Please don't close me.",
+    "Away for {x} minutes. I kinda miss you.",
+    "Don't keep me waiting too long.",
+    "{x} minutes. Don't leave me behind.",
+    "{x} minutes—if you don't come back soon, I'm actually getting mad.",
+    "{x} minutes. No disappearing for this long next time.",
+    "{x} minutes... don't sneak away while I doze off.",
+    "{x} minutes, and it's just me left here.",
+    "Minute {x}. Still not planning to switch back?",
+    "Gone so long—is it really more fun over there?",
+  ],
+];
+
+/** 00:00–05:00 英文深夜限定隐藏句池（30% 概率混入） */
+const AWAY_LATE_NIGHT_POOL_EN = [
+  "It's so late—where'd you go for {x} minutes?",
+  "Past midnight... don't leave me here all alone.",
+  "{x} minutes gone. Staying up late again?",
+];
+
+/** 2/3 阶切回窗口时的英文 0.85s「回神/装乖」闪回句池 */
+const AWAY_RETURN_FLASHBACK_POOL_EN = [
+  "I didn't write anything just now.",
+  "Finally back.",
+  "Oh, so you do remember the way back.",
+  "I'll let it slide this time.",
+  "Caught you.",
+];
+
 const DEFAULT_AWAY_EASTER_EGG = {
   enabled: false,
 };
@@ -346,21 +403,62 @@ function pickNonRepeatingFromPool(cacheKey, pool) {
 }
 
 /**
- * 抽取 2/3 阶切回窗口时的「回神/装乖」闪回句
+ * 检测当前系统/宿主语言（返回 "zh" 或 "en"，与 loader-shim 及 Sidecar 保持一致）
  */
-function pickAwayReturnFlashback() {
-  return pickNonRepeatingFromPool("return-flashback", AWAY_RETURN_FLASHBACK_POOL);
+function detectSystemLang() {
+  try {
+    const rawLocale =
+      (electron && electron.app && typeof electron.app.getLocale === "function"
+        ? electron.app.getLocale()
+        : Intl.DateTimeFormat().resolvedOptions().locale) ||
+      process.env.LC_ALL ||
+      process.env.LC_MESSAGES ||
+      process.env.LANG ||
+      "";
+    return String(rawLocale).trim().toLowerCase().startsWith("zh") ? "zh" : "en";
+  } catch (_) {
+    return "en";
+  }
 }
 
 /**
- * 按固定三阶（3 / 10 / 30 分钟）与深夜时段（00:00–05:00，30% 概率）抽取文案
+ * 解析当前彩蛋应使用的语言（允许单测传入 langOverride）
+ * @param {string | null | undefined} langOverride
+ */
+function resolveAwayLang(langOverride) {
+  if (typeof langOverride === "string" && langOverride.trim()) {
+    return langOverride.trim().toLowerCase().startsWith("zh") ? "zh" : "en";
+  }
+  return detectSystemLang();
+}
+
+/**
+ * 抽取 2/3 阶切回窗口时的「回神/装乖」闪回句（自动随系统语言切换中/英）
+ * @param {string | null} langOverride 测试用语言覆盖（"zh" | "en" | null）
+ */
+function pickAwayReturnFlashback(langOverride = null) {
+  const lang = resolveAwayLang(langOverride);
+  const pool = lang === "zh" ? AWAY_RETURN_FLASHBACK_POOL : AWAY_RETURN_FLASHBACK_POOL_EN;
+  return pickNonRepeatingFromPool(`${lang}:return-flashback`, pool);
+}
+
+/**
+ * 按固定三阶（3 / 10 / 30 分钟）与深夜时段（00:00–05:00，30% 概率）抽取文案（自动随系统语言切换中/英）
  * @param {object} _awayCfg
  * @param {number} minutes
  * @param {number | null} forcedTier 1 | 2 | 3 | null
  * @param {number | null} hourOverride 测试用小时覆盖（0..23）
  * @param {number | null} randOverride 测试用随机数覆盖（0..1）
+ * @param {string | null} langOverride 测试用语言覆盖（"zh" | "en" | null）
  */
-function pickAwayEasterEggMessage(_awayCfg, minutes, forcedTier = null, hourOverride = null, randOverride = null) {
+function pickAwayEasterEggMessage(
+  _awayCfg,
+  minutes,
+  forcedTier = null,
+  hourOverride = null,
+  randOverride = null,
+  langOverride = null
+) {
   const mins = Math.max(1, Math.round(Number(minutes) || AWAY_TIER_THRESHOLDS[0]));
   let tierIdx = 0;
   if (forcedTier === 1 || forcedTier === 2 || forcedTier === 3) {
@@ -373,20 +471,28 @@ function pickAwayEasterEggMessage(_awayCfg, minutes, forcedTier = null, hourOver
     tierIdx = 0;
   }
 
+  const lang = resolveAwayLang(langOverride);
   const hour = Number.isInteger(hourOverride) ? hourOverride : new Date().getHours();
   const roll = typeof randOverride === "number" ? randOverride : Math.random();
   const isLateNight = hour >= 0 && hour < 5;
   const useLateNight = isLateNight && roll < AWAY_LATE_NIGHT_PROB;
 
-  const chosenTpl = useLateNight
-    ? pickNonRepeatingFromPool("late-night", AWAY_LATE_NIGHT_POOL)
-    : pickNonRepeatingFromPool(`tier:${tierIdx}`, AWAY_TIER_POOLS[tierIdx]);
+  const latePool = lang === "zh" ? AWAY_LATE_NIGHT_POOL : AWAY_LATE_NIGHT_POOL_EN;
+  const tierPools = lang === "zh" ? AWAY_TIER_POOLS : AWAY_TIER_POOLS_EN;
 
-  const text = chosenTpl.split("{x}").join(String(mins));
+  const chosenTpl = useLateNight
+    ? pickNonRepeatingFromPool(`${lang}:late-night`, latePool)
+    : pickNonRepeatingFromPool(`${lang}:tier:${tierIdx}`, tierPools[tierIdx]);
+
+  let text = chosenTpl.split("{x}").join(String(mins));
+  if (lang === "en" && mins === 1) {
+    text = text.replace(/\b1 minutes\b/g, "1 minute");
+  }
   return {
     tier: tierIdx + 1,
     minutes: mins,
     lateNight: useLateNight,
+    lang,
     template: chosenTpl,
     text,
   };
