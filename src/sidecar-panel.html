@@ -498,7 +498,7 @@
     <div class="header">
       <div class="header-title" data-i18n="headerTitle">对话头像设置</div>
       <div class="header-meta">
-        <span id="versionLabel">v2.1.1</span>
+        <span id="versionLabel">v2.1.2</span>
         <span id="devBadge" class="badge" style="display:none;">DEV</span>
       </div>
     </div>
@@ -540,15 +540,28 @@
       <div class="card">
         <div class="row-col">
           <div class="dropzone" id="defaultDropzone" data-i18n-title="dropTitle" title="点击或拖放图片到此处">
-            <img class="dropzone-img" id="defaultDropImg" alt="Default Avatar" />
+            <img class="dropzone-img" id="defaultDropImg" alt="Gemini Default Avatar" />
             <div class="dropzone-text">
-              <div class="dropzone-main" data-i18n="dropMain">点击或拖放图片替换默认头像</div>
-              <div class="dropzone-sub" id="defaultAvatarSub">当前：内置默认头像 (Gemini / Claude 自动匹配)</div>
+              <div class="dropzone-main" data-i18n="dropMainGemini">Gemini 默认头像（其他非 Claude 模型同步使用）</div>
+              <div class="dropzone-sub" id="defaultAvatarSub">当前：内置 Gemini 默认头像</div>
             </div>
           </div>
           <div class="input-row" style="justify-content:flex-end;">
             <button class="btn btn-ghost btn-sm" id="pickDefaultBtn" data-i18n="pickImage">选择图片</button>
             <button class="btn btn-ghost btn-sm" id="resetDefaultBtn" data-i18n="resetDefault">恢复默认</button>
+          </div>
+        </div>
+        <div class="row-col">
+          <div class="dropzone" id="claudeDropzone" data-i18n-title="dropTitle" title="点击或拖放图片到此处">
+            <img class="dropzone-img" id="claudeDropImg" alt="Claude Default Avatar" />
+            <div class="dropzone-text">
+              <div class="dropzone-main" data-i18n="dropMainClaude">Claude 默认头像（独立设置，不与 Gemini 互相覆盖）</div>
+              <div class="dropzone-sub" id="claudeAvatarSub">当前：内置 Claude 默认头像</div>
+            </div>
+          </div>
+          <div class="input-row" style="justify-content:flex-end;">
+            <button class="btn btn-ghost btn-sm" id="pickClaudeBtn" data-i18n="pickImage">选择图片</button>
+            <button class="btn btn-ghost btn-sm" id="resetClaudeBtn" data-i18n="resetDefault">恢复默认</button>
           </div>
         </div>
         <div class="row-col">
@@ -619,7 +632,7 @@
         </div>
         <div class="row">
           <div class="row-info">
-            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">v2.1.1</span></div>
+            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">v2.1.2</span></div>
             <div class="row-desc" id="updateLastCheck">上次检查：尚未检查</div>
           </div>
           <button class="btn btn-sm" id="checkUpdateBtn">检查更新</button>
@@ -720,9 +733,11 @@
           showModelDesc: "控制 AI 名字下方是否显示当前调用的模型胶囊标签",
           secDefault: "默认头像与全局名称",
           dropTitle: "点击或拖放图片到此处",
-          dropMain: "点击或拖放图片替换默认头像",
+          dropMainGemini: "Gemini 默认头像（其他非 Claude 模型同步使用）",
+          dropMainClaude: "Claude 默认头像（独立设置，不与 Gemini 互相覆盖）",
           currentCustomAvatar: "当前：自定义图片 ({file})",
-          currentDefaultAvatar: "当前：内置默认头像 (Gemini / Claude 自动匹配)",
+          currentDefaultAvatarGemini: "当前：内置 Gemini 默认头像",
+          currentDefaultAvatarClaude: "当前：内置 Claude 默认头像",
           pickImage: "选择图片",
           resetDefault: "恢复默认",
           globalNameTitle: "全局显示名称",
@@ -802,11 +817,13 @@
           toastModelNameSaved: "已更新 {model} 显示名称",
           toastFileTooLarge: "图片体积不能超过 10MB",
           toastModelAvatarUpdated: "已更新 {model} 头像",
-          toastDefaultAvatarUpdated: "已更新默认头像",
+          toastDefaultGeminiAvatarUpdated: "已更新 Gemini 默认头像",
+          toastDefaultClaudeAvatarUpdated: "已更新 Claude 默认头像",
           toastUploadFailedInvalid: "上传失败，请确认图片格式为 PNG/JPG/WebP/GIF",
           toastUploadFailed: "上传头像失败",
           toastModelAvatarReset: "已恢复 {model} 默认头像",
-          toastDefaultAvatarReset: "已恢复内置默认头像",
+          toastDefaultGeminiAvatarReset: "已恢复 Gemini 内置默认头像",
+          toastDefaultClaudeAvatarReset: "已恢复 Claude 内置默认头像",
           toastGlobalNameSaved: "全局名称已保存",
           toastModelsRefreshed: "已刷新本地模型列表（共 {n} 个）",
           toastNewVerFound: "发现新版本 v{ver}，已准备就绪",
@@ -827,11 +844,13 @@
           enableDesc: "Show circular avatar and name header beside AI replies",
           showModelTitle: "Show Model Badge",
           showModelDesc: "Toggle the model pill badge beneath the AI display name",
-          secDefault: "Default Avatar & Global Name",
+          secDefault: "Default Avatars & Global Name",
           dropTitle: "Click or drop an image here",
-          dropMain: "Click or drop image to replace default avatar",
+          dropMainGemini: "Gemini Default Avatar (also used by other non-Claude models)",
+          dropMainClaude: "Claude Default Avatar (independent from Gemini)",
           currentCustomAvatar: "Current: Custom image ({file})",
-          currentDefaultAvatar: "Current: Built-in default (Gemini / Claude auto)",
+          currentDefaultAvatarGemini: "Current: Built-in Gemini default avatar",
+          currentDefaultAvatarClaude: "Current: Built-in Claude default avatar",
           pickImage: "Choose Image",
           resetDefault: "Reset Default",
           globalNameTitle: "Global Display Name",
@@ -911,11 +930,13 @@
           toastModelNameSaved: "Updated display name for {model}",
           toastFileTooLarge: "Image size must not exceed 10MB",
           toastModelAvatarUpdated: "Updated avatar for {model}",
-          toastDefaultAvatarUpdated: "Updated default avatar",
+          toastDefaultGeminiAvatarUpdated: "Updated Gemini default avatar",
+          toastDefaultClaudeAvatarUpdated: "Updated Claude default avatar",
           toastUploadFailedInvalid: "Upload failed. Only PNG/JPG/WebP/GIF supported",
           toastUploadFailed: "Failed to upload avatar",
           toastModelAvatarReset: "Reset avatar for {model}",
-          toastDefaultAvatarReset: "Restored built-in default avatar",
+          toastDefaultGeminiAvatarReset: "Restored built-in Gemini default avatar",
+          toastDefaultClaudeAvatarReset: "Restored built-in Claude default avatar",
           toastGlobalNameSaved: "Global display name saved",
           toastModelsRefreshed: "Refreshed local models ({n} found)",
           toastNewVerFound: "New version v{ver} is ready",
@@ -956,17 +977,21 @@
         });
       }
 
+      const DEFAULT_GEMINI_TARGET = "__default_gemini__";
+      const DEFAULT_CLAUDE_TARGET = "__default_claude__";
+
       let config = {
         enabled: true,
         speakerName: "Gemini",
         showModelName: true,
         perModelEnabled: false,
         defaultAvatarFile: "",
+        claudeDefaultAvatarFile: "",
         modelSettings: {},
       };
       let updateState = {
-        version: "2.1.1",
-        runningVersion: "2.1.1",
+        version: "2.1.2",
+        runningVersion: "2.1.2",
         autoUpdate: true,
         checkIntervalHours: 12,
         mirrorPrefix: "",
@@ -1011,7 +1036,7 @@
       function hasActionablePendingUpdate(st) {
         if (!st || typeof st !== "object" || !st.pendingUpdateVersion) return false;
         if (st.pendingLoaderUpgrade) return true;
-        const curVer = st.runningVersion || st.version || "2.1.1";
+        const curVer = st.runningVersion || st.version || "2.1.2";
         return isNewerVersion(st.pendingUpdateVersion, curVer);
       }
 
@@ -1041,6 +1066,12 @@
         el.classList.add("visible");
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(() => el.classList.remove("visible"), 2200);
+      }
+
+      function defaultAvatarFileForModel(modelName) {
+        return isClaudeModel(modelName)
+          ? (config.claudeDefaultAvatarFile || "")
+          : (config.defaultAvatarFile || "");
       }
 
       function avatarSrcForFile(fileName, fallbackModelName) {
@@ -1217,7 +1248,7 @@
 
           const targetSrc = entry.avatarFile
             ? avatarSrcForFile(entry.avatarFile, baseModel)
-            : avatarSrcForFile(config.defaultAvatarFile, baseModel);
+            : avatarSrcForFile(defaultAvatarFileForModel(baseModel), baseModel);
           setImgSrcIfChanged(refs.img, targetSrc);
 
           // 仅在顺序变化或新节点插入时操作 DOM，避免无谓重排导致头像重载闪烁
@@ -1231,7 +1262,7 @@
       function renderAll() {
         document.documentElement.setAttribute("data-theme", hostIsDark ? "dark" : "light");
 
-        const ver = updateState.version || "2.1.1";
+        const ver = updateState.version || "2.1.2";
         document.getElementById("versionLabel").textContent = "v" + ver;
         document.getElementById("updateCurVer").textContent = "v" + ver;
         document.getElementById("devBadge").style.display = updateState.isDevMode ? "inline-block" : "none";
@@ -1254,8 +1285,9 @@
             : null;
         const previewAvatarSrc = perModelEntry && perModelEntry.avatarFile
           ? avatarSrcForFile(perModelEntry.avatarFile, previewBaseModel)
-          : avatarSrcForFile(config.defaultAvatarFile, previewBaseModel);
-        const defaultSrc = avatarSrcForFile(config.defaultAvatarFile, "Gemini");
+          : avatarSrcForFile(defaultAvatarFileForModel(previewBaseModel), previewBaseModel);
+        const defaultGeminiSrc = avatarSrcForFile(config.defaultAvatarFile, "Gemini");
+        const defaultClaudeSrc = avatarSrcForFile(config.claudeDefaultAvatarFile, "Claude");
 
         const previewImg = document.getElementById("previewAvatar");
         setImgSrcIfChanged(previewImg, previewAvatarSrc);
@@ -1271,10 +1303,15 @@
         previewPill.textContent = previewModelDisplay;
         previewPill.classList.toggle("is-hidden", !showModel);
 
-        setImgSrcIfChanged(document.getElementById("defaultDropImg"), defaultSrc);
+        setImgSrcIfChanged(document.getElementById("defaultDropImg"), defaultGeminiSrc);
         document.getElementById("defaultAvatarSub").textContent = config.defaultAvatarFile
           ? t("currentCustomAvatar", { file: config.defaultAvatarFile })
-          : t("currentDefaultAvatar");
+          : t("currentDefaultAvatarGemini");
+
+        setImgSrcIfChanged(document.getElementById("claudeDropImg"), defaultClaudeSrc);
+        document.getElementById("claudeAvatarSub").textContent = config.claudeDefaultAvatarFile
+          ? t("currentCustomAvatar", { file: config.claudeDefaultAvatarFile })
+          : t("currentDefaultAvatarClaude");
 
         const gInput = document.getElementById("globalSpeakerInput");
         if (document.activeElement !== gInput) {
@@ -1435,7 +1472,13 @@
             if (data && data.ok && data.config) {
               config = data.config;
               renderAll();
-              showToast(targetModel ? t("toastModelAvatarUpdated", { model: targetModel }) : t("toastDefaultAvatarUpdated"));
+              if (!targetModel || targetModel === DEFAULT_GEMINI_TARGET) {
+                showToast(t("toastDefaultGeminiAvatarUpdated"));
+              } else if (targetModel === DEFAULT_CLAUDE_TARGET) {
+                showToast(t("toastDefaultClaudeAvatarUpdated"));
+              } else {
+                showToast(t("toastModelAvatarUpdated", { model: targetModel }));
+              }
             } else {
               showToast((data && data.error) || t("toastUploadFailedInvalid"));
             }
@@ -1456,7 +1499,13 @@
           if (data && data.ok && data.config) {
             config = data.config;
             renderAll();
-            showToast(targetModel ? t("toastModelAvatarReset", { model: targetModel }) : t("toastDefaultAvatarReset"));
+            if (!targetModel || targetModel === DEFAULT_GEMINI_TARGET) {
+              showToast(t("toastDefaultGeminiAvatarReset"));
+            } else if (targetModel === DEFAULT_CLAUDE_TARGET) {
+              showToast(t("toastDefaultClaudeAvatarReset"));
+            } else {
+              showToast(t("toastModelAvatarReset", { model: targetModel }));
+            }
           }
         } catch (_) {}
       }
@@ -1484,10 +1533,16 @@
       });
 
       const defaultDropzone = document.getElementById("defaultDropzone");
-      defaultDropzone.addEventListener("click", () => triggerFilePicker(""));
-      bindDropEvents(defaultDropzone, (f) => uploadAvatarFile(f, ""));
-      document.getElementById("pickDefaultBtn").addEventListener("click", () => triggerFilePicker(""));
-      document.getElementById("resetDefaultBtn").addEventListener("click", () => void resetAvatar(""));
+      defaultDropzone.addEventListener("click", () => triggerFilePicker(DEFAULT_GEMINI_TARGET));
+      bindDropEvents(defaultDropzone, (f) => uploadAvatarFile(f, DEFAULT_GEMINI_TARGET));
+      document.getElementById("pickDefaultBtn").addEventListener("click", () => triggerFilePicker(DEFAULT_GEMINI_TARGET));
+      document.getElementById("resetDefaultBtn").addEventListener("click", () => void resetAvatar(DEFAULT_GEMINI_TARGET));
+
+      const claudeDropzone = document.getElementById("claudeDropzone");
+      claudeDropzone.addEventListener("click", () => triggerFilePicker(DEFAULT_CLAUDE_TARGET));
+      bindDropEvents(claudeDropzone, (f) => uploadAvatarFile(f, DEFAULT_CLAUDE_TARGET));
+      document.getElementById("pickClaudeBtn").addEventListener("click", () => triggerFilePicker(DEFAULT_CLAUDE_TARGET));
+      document.getElementById("resetClaudeBtn").addEventListener("click", () => void resetAvatar(DEFAULT_CLAUDE_TARGET));
 
       document.getElementById("hiddenFileInput").addEventListener("change", (e) => {
         const f = e.target.files && e.target.files[0];

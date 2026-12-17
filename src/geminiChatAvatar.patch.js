@@ -100,6 +100,7 @@ const DEFAULT_CONFIG = {
   showModelName: true,
   perModelEnabled: false,
   defaultAvatarFile: "",
+  claudeDefaultAvatarFile: "",
   modelSettings: {},
   awayEasterEgg: { ...DEFAULT_AWAY_EASTER_EGG },
 };
@@ -287,7 +288,7 @@ function normalizeBaseModelName(modelNameOrId) {
 }
 
 /**
- * 判断基础模型名是否属于已下线模型（Gemini 3.x Flash 或历史残留的独立 Tiered 条目）
+ * 判断基础模型名是否属于已下线或内部非对话模型（Gemini 3.x Flash、Argon、Claude 4.x、Worker/Orchestrator/Agent 或独立 Tiered 条目）
  * @param {string} modelName
  */
 function isDeprecatedBaseModel(modelName) {
@@ -297,11 +298,28 @@ function isDeprecatedBaseModel(modelName) {
     .filter(Boolean)
     .map((t) => t.toLowerCase());
   if (tokens.length === 0) return false;
-  if (tokens.includes("tiered")) return true;
-  return (
+  if (
+    tokens.some(
+      (t) =>
+        t === "tiered" ||
+        t === "argon" ||
+        t === "worker" ||
+        t === "orchestrator" ||
+        t === "agent"
+    )
+  ) {
+    return true;
+  }
+  if (
     tokens[0] === "gemini" &&
     tokens.includes("flash") &&
     tokens.some((t) => t === "3" || t.startsWith("3."))
+  ) {
+    return true;
+  }
+  return (
+    tokens[0] === "claude" &&
+    tokens.some((t) => t === "4" || t.startsWith("4."))
   );
 }
 
@@ -392,6 +410,7 @@ function normalizeConfig(raw) {
         ? incoming.perModelEnabled
         : DEFAULT_CONFIG.perModelEnabled,
     defaultAvatarFile: "",
+    claudeDefaultAvatarFile: "",
     modelSettings: {},
     awayEasterEgg: normalizeAwayEasterEggConfig(incoming.awayEasterEgg),
   };
@@ -403,6 +422,13 @@ function normalizeConfig(raw) {
     const safeBase = path.basename(incoming.defaultAvatarFile.trim());
     if (safeBase && safeBase !== "." && safeBase !== "..") {
       cfg.defaultAvatarFile = safeBase;
+    }
+  }
+
+  if (typeof incoming.claudeDefaultAvatarFile === "string") {
+    const safeBase = path.basename(incoming.claudeDefaultAvatarFile.trim());
+    if (safeBase && safeBase !== "." && safeBase !== "..") {
+      cfg.claudeDefaultAvatarFile = safeBase;
     }
   }
 
@@ -601,9 +627,8 @@ function resolveBuiltinAvatarUrls(activePaths) {
 /**
  * 按模型解析最终头像 URL（主进程与单测共用规则，与渲染端保持严格一致）：
  * 1. 开启单独设置且该模型配置了专属头像 -> 专属头像
- * 2. 配置了用户自定义全局头像 -> 自定义全局头像
- * 3. Claude 家族模型 -> DefaultAvatar_Claude.jpg
- * 4. Gemini 及其他模型 -> DefaultAvatar_Gemini.jpg
+ * 2. Claude 家族模型 -> Claude 默认头像（用户自定义 > 内置 DefaultAvatar_Claude.jpg）
+ * 3. Gemini 及其他模型 -> Gemini 默认头像（用户自定义 > 内置 DefaultAvatar_Gemini.jpg）
  */
 function resolveAvatarUrlForModel(curCfg, baseModel) {
   if (!curCfg || typeof curCfg !== "object") return "";
@@ -615,9 +640,6 @@ function resolveAvatarUrlForModel(curCfg, baseModel) {
   ) {
     return curCfg.modelAvatarUrls[baseModel];
   }
-  if (curCfg.hasCustomDefaultAvatar && curCfg.defaultAvatarUrl) {
-    return curCfg.defaultAvatarUrl;
-  }
   if (isClaudeModelName(baseModel) && curCfg.claudeDefaultAvatarUrl) {
     return curCfg.claudeDefaultAvatarUrl;
   }
@@ -625,7 +647,7 @@ function resolveAvatarUrlForModel(curCfg, baseModel) {
 }
 
 /**
- * 解析全局默认头像 + Claude 内置头像 + 各模型独立头像 Data URL 映射，并自动回收过期内存缓存
+ * 解析 Gemini 默认头像 + Claude 默认头像 + 各模型独立头像 Data URL 映射，并自动回收过期内存缓存
  * @param {object} cfg
  */
 function resolveAllAvatarUrls(cfg) {
@@ -648,6 +670,21 @@ function resolveAllAvatarUrls(cfg) {
     defaultAvatarUrl = builtin.gemini;
   }
 
+  let claudeDefaultAvatarUrl = "";
+  let hasCustomClaudeDefaultAvatar = false;
+  if (cfg.claudeDefaultAvatarFile) {
+    const customClaudePath = path.join(avatarsDir, cfg.claudeDefaultAvatarFile);
+    activePaths.add(customClaudePath);
+    const customUrl = readImageAsDataUrl(customClaudePath);
+    if (customUrl) {
+      claudeDefaultAvatarUrl = customUrl;
+      hasCustomClaudeDefaultAvatar = true;
+    }
+  }
+  if (!claudeDefaultAvatarUrl) {
+    claudeDefaultAvatarUrl = builtin.claude;
+  }
+
   const modelAvatarUrls = {};
   if (cfg.perModelEnabled && cfg.modelSettings) {
     for (const [baseModel, entry] of Object.entries(cfg.modelSettings)) {
@@ -665,8 +702,9 @@ function resolveAllAvatarUrls(cfg) {
   pruneAvatarUrlCache(activePaths);
   return {
     defaultAvatarUrl,
-    claudeDefaultAvatarUrl: builtin.claude,
+    claudeDefaultAvatarUrl,
     hasCustomDefaultAvatar,
+    hasCustomClaudeDefaultAvatar,
     modelAvatarUrls,
   };
 }
@@ -1731,9 +1769,6 @@ function setupAvatarController(win) {
         const resolveAvatarUrlForModel = (curCfg, baseModel) => {
           if (curCfg.perModelEnabled && curCfg.modelAvatarUrls && baseModel && curCfg.modelAvatarUrls[baseModel]) {
             return curCfg.modelAvatarUrls[baseModel];
-          }
-          if (curCfg.hasCustomDefaultAvatar && curCfg.defaultAvatarUrl) {
-            return curCfg.defaultAvatarUrl;
           }
           if (isClaudeModel(baseModel) && curCfg.claudeDefaultAvatarUrl) {
             return curCfg.claudeDefaultAvatarUrl;

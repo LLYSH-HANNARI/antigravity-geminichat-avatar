@@ -36,6 +36,8 @@ use std::os::windows::process::CommandExt;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AVATAR_BYTES: usize = 10 * 1024 * 1024;
 const MODELS_CACHE_TTL: Duration = Duration::from_secs(30);
+const DEFAULT_GEMINI_TARGET: &str = "__default_gemini__";
+const DEFAULT_CLAUDE_TARGET: &str = "__default_claude__";
 
 struct AsarStatusCacheEntry {
     asar_path: PathBuf,
@@ -96,10 +98,12 @@ fn prune_orphan_avatar_files(cfg: &Value) {
     }
     let mut active: HashSet<String> = HashSet::new();
     if let Some(obj) = cfg.as_object() {
-        if let Some(def_file) = obj.get("defaultAvatarFile").and_then(|v| v.as_str()) {
-            let clean = sanitize_avatar_file_name(def_file);
-            if !clean.is_empty() {
-                active.insert(clean);
+        for key in ["defaultAvatarFile", "claudeDefaultAvatarFile"] {
+            if let Some(def_file) = obj.get(key).and_then(|v| v.as_str()) {
+                let clean = sanitize_avatar_file_name(def_file);
+                if !clean.is_empty() {
+                    active.insert(clean);
+                }
             }
         }
         if let Some(ms) = obj.get("modelSettings").and_then(|v| v.as_object()) {
@@ -171,6 +175,7 @@ fn default_avatar_config() -> Value {
         "showModelName": true,
         "perModelEnabled": false,
         "defaultAvatarFile": "",
+        "claudeDefaultAvatarFile": "",
         "modelSettings": {},
         "awayEasterEgg": default_away_easter_egg_config()
     })
@@ -214,6 +219,12 @@ fn normalize_avatar_config(raw: &Value) -> Value {
         if let Some(file) = src.get("defaultAvatarFile").and_then(|s| s.as_str()) {
             dst.insert(
                 "defaultAvatarFile".to_string(),
+                json!(sanitize_avatar_file_name(file)),
+            );
+        }
+        if let Some(file) = src.get("claudeDefaultAvatarFile").and_then(|s| s.as_str()) {
+            dst.insert(
+                "claudeDefaultAvatarFile".to_string(),
                 json!(sanitize_avatar_file_name(file)),
             );
         }
@@ -820,8 +831,9 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
             let partial = parsed.as_object().cloned().unwrap_or_default();
             let toggled_enabled = partial.get("enabled").and_then(|b| b.as_bool());
-            let touched_avatars =
-                partial.contains_key("defaultAvatarFile") || partial.contains_key("modelSettings");
+            let touched_avatars = partial.contains_key("defaultAvatarFile")
+                || partial.contains_key("claudeDefaultAvatarFile")
+                || partial.contains_key("modelSettings");
             match write_merged_avatar_config(&partial) {
                 Ok(next_cfg) => {
                     if let Some(en) = toggled_enabled {
@@ -867,8 +879,10 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
             };
             let _ = fs::create_dir_all(&dir);
             let ts = now_millis();
-            let file_name = if target_model.is_empty() {
-                format!("default-{ts}.{ext}")
+            let file_name = if target_model.is_empty() || target_model == DEFAULT_GEMINI_TARGET {
+                format!("default-gemini-{ts}.{ext}")
+            } else if target_model == DEFAULT_CLAUDE_TARGET {
+                format!("default-claude-{ts}.{ext}")
             } else {
                 let slug: String = normalize_base_model_name(target_model)
                     .chars()
@@ -884,8 +898,10 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
 
             let mut cur = read_avatar_config();
             if let Some(obj) = cur.as_object_mut() {
-                if target_model.is_empty() {
+                if target_model.is_empty() || target_model == DEFAULT_GEMINI_TARGET {
                     obj.insert("defaultAvatarFile".to_string(), json!(file_name));
+                } else if target_model == DEFAULT_CLAUDE_TARGET {
+                    obj.insert("claudeDefaultAvatarFile".to_string(), json!(file_name));
                 } else {
                     let base_key = normalize_base_model_name(target_model);
                     let ms = obj
@@ -923,8 +939,10 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                 .trim();
             let mut cur = read_avatar_config();
             if let Some(obj) = cur.as_object_mut() {
-                if target_model.is_empty() {
+                if target_model.is_empty() || target_model == DEFAULT_GEMINI_TARGET {
                     obj.insert("defaultAvatarFile".to_string(), json!(""));
+                } else if target_model == DEFAULT_CLAUDE_TARGET {
+                    obj.insert("claudeDefaultAvatarFile".to_string(), json!(""));
                 } else {
                     let base_key = normalize_base_model_name(target_model);
                     if let Some(ms) = obj.get_mut("modelSettings").and_then(|v| v.as_object_mut()) {
@@ -1164,7 +1182,7 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("runtime").join("runtime-meta.json"),
-            r#"{"version":"2.1.1","loaderVersion":2}"#,
+            r#"{"version":"2.1.2","loaderVersion":2}"#,
         )
         .unwrap();
 
@@ -1384,8 +1402,8 @@ mod tests {
         // 9. 验证更新防死循环闭环：同版本残留 pendingUpdateVersion 在 /api/state 自愈清空，
         //    较高版本 pendingUpdateVersion 可通过 /api/update/config clearPendingUpdate 显式清理
         let mut stale_st = read_state(&root);
-        stale_st.version = "2.1.1".to_string();
-        stale_st.pending_update_version = Some("2.1.1".to_string());
+        stale_st.version = "2.1.2".to_string();
+        stale_st.pending_update_version = Some("2.1.2".to_string());
         stale_st.pending_update_notes = Some("stale".to_string());
         stale_st.pending_loader_upgrade = false;
         write_state(&root, &stale_st).unwrap();
@@ -1394,7 +1412,7 @@ mod tests {
         let p5 = l5.local_addr().unwrap().port();
         let c5 = Arc::clone(&cfg);
         thread::spawn(move || {
-            for inc in l5.incoming().take(4) {
+            for inc in l5.incoming().take(8) {
                 if let Ok(s) = inc {
                     let cc = Arc::clone(&c5);
                     thread::spawn(move || handle_client(s, cc));
@@ -1407,7 +1425,7 @@ mod tests {
             "GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\n\r\n",
         );
         assert!(r_healed.starts_with("HTTP/1.1 200"));
-        assert!(r_healed.contains(r#""runningVersion":"2.1.1""#));
+        assert!(r_healed.contains(r#""runningVersion":"2.1.2""#));
         assert!(r_healed.contains(r#""pendingUpdateVersion":null"#));
         assert_eq!(read_state(&root).pending_update_version, None);
 
@@ -1447,16 +1465,79 @@ mod tests {
         let cleaned = normalize_avatar_config(&json!({
             "modelSettings": {
                 "Gemini 4 Neon": { "speakerName": "Neon" },
+                "Gemini 4 Carbon": { "speakerName": "Carbon" },
+                "Claude Sonnet 5.5": { "speakerName": "Sonnet" },
                 "Gemini 3.8 Flash": { "speakerName": "OldFlash" },
+                "Gemini 4 Argon": { "speakerName": "OldArgon" },
+                "Claude Opus 4.6 Thinking": { "speakerName": "OldClaude" },
+                "Gemini Flash Worker Agy": { "speakerName": "Worker" },
                 "Gemini 4 Hydrogen Tiered": { "speakerName": "OldTiered" },
                 "Manual Ghost": { "speakerName": "Ghost", "manual": true }
             }
         }));
         let ms = cleaned["modelSettings"].as_object().unwrap();
         assert!(ms.contains_key("Gemini 4 Neon"));
+        assert!(ms.contains_key("Gemini 4 Carbon"));
+        assert!(ms.contains_key("Claude Sonnet 5.5"));
         assert!(!ms.contains_key("Gemini 3.8 Flash"));
+        assert!(!ms.contains_key("Gemini 4 Argon"));
+        assert!(!ms.contains_key("Claude Opus 4.6 Thinking"));
+        assert!(!ms.contains_key("Gemini Flash Worker Agy"));
         assert!(!ms.contains_key("Gemini 4 Hydrogen Tiered"));
         assert!(!ms.contains_key("Manual Ghost"));
+
+        // 11. 验证 Gemini 与 Claude 默认头像独立上传、互不覆盖、孤儿回收保护及单独重置
+        let gemini_def_upload =
+            format!(r#"{{"targetModel":"__default_gemini__","dataBase64":"{png_b64}"}}"#);
+        let r_def_g = send_raw_http(
+            p5,
+            &format!(
+                "POST /api/avatars/upload HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                gemini_def_upload.len(),
+                gemini_def_upload
+            ),
+        );
+        assert!(r_def_g.starts_with("HTTP/1.1 200"));
+        assert!(r_def_g.contains("default-gemini-"));
+
+        let claude_def_upload =
+            format!(r#"{{"targetModel":"__default_claude__","dataBase64":"{png_b64}"}}"#);
+        let r_def_c = send_raw_http(
+            p5,
+            &format!(
+                "POST /api/avatars/upload HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                claude_def_upload.len(),
+                claude_def_upload
+            ),
+        );
+        assert!(r_def_c.starts_with("HTTP/1.1 200"));
+        assert!(r_def_c.contains("default-claude-"));
+        assert_eq!(count_avatar_files(), 2, "Gemini 与 Claude 默认头像文件应同时保留");
+
+        let reset_claude_body = r#"{"targetModel":"__default_claude__"}"#;
+        let r_reset_c = send_raw_http(
+            p5,
+            &format!(
+                "POST /api/avatars/reset HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                reset_claude_body.len(),
+                reset_claude_body
+            ),
+        );
+        assert!(r_reset_c.starts_with("HTTP/1.1 200"));
+        assert!(r_reset_c.contains(r#""claudeDefaultAvatarFile":"""#));
+        assert_eq!(count_avatar_files(), 1, "仅重置 Claude 默认头像时应保留 Gemini 默认头像文件");
+
+        let reset_gemini_body = r#"{"targetModel":"__default_gemini__"}"#;
+        let r_reset_g = send_raw_http(
+            p5,
+            &format!(
+                "POST /api/avatars/reset HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                reset_gemini_body.len(),
+                reset_gemini_body
+            ),
+        );
+        assert!(r_reset_g.starts_with("HTTP/1.1 200"));
+        assert_eq!(count_avatar_files(), 0, "两者均重置后 avatars/ 应为空");
 
         env::remove_var("AG_GEMINICHAT_ASAR_PATH");
         env::remove_var("AG_SHITTIM_USER_DATA_DIR");

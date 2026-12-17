@@ -23,7 +23,7 @@ const { app, Notification } = electronMod;
 
 const PLUGIN_ID = "antigravity-geminichat-avatar";
 const LOADER_VERSION = 2;
-const DEFAULT_VERSION = "2.1.1";
+const DEFAULT_VERSION = "2.1.2";
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const INITIAL_UPDATE_CHECK_DELAY_MS = 9000;
 

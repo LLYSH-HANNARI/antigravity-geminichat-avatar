@@ -7,6 +7,15 @@ const THINKING_TOKENS: &[&str] = &[
     "low", "medium", "high", "xhigh", "minimal", "max", "default", "none",
 ];
 
+/// 当前现役主力基础模型预设，确保未产生本地会话记录的模型（如刚上线模型）也能在设置面板中直接配置
+pub const BUILTIN_ACTIVE_BASE_MODELS: &[&str] = &[
+    "Claude Opus 5.5",
+    "Claude Sonnet 5.5",
+    "Gemini 4 Carbon",
+    "Gemini 4 Hydrogen",
+    "Gemini 4 Neon",
+];
+
 #[derive(Debug, Clone, Default)]
 pub struct LocalModelsSummary {
     pub base_models: Vec<String>,
@@ -94,7 +103,7 @@ pub fn normalize_base_model_name(input: &str) -> String {
     }
 }
 
-/// 判断模型名是否属于已下线模型（如 Gemini 3.x Flash，或历史残留的独立 Tiered 条目）
+/// 判断模型名是否属于已下线或内部非对话模型（如 Gemini 3.x Flash、Argon、Claude 4.x、Worker/Orchestrator/Agent 或独立 Tiered 条目）
 pub fn is_deprecated_base_model(model_name: &str) -> bool {
     let trimmed = model_name.trim();
     if trimmed.is_empty() {
@@ -108,15 +117,21 @@ pub fn is_deprecated_base_model(model_name: &str) -> bool {
     if tokens.is_empty() {
         return false;
     }
-    if tokens.iter().any(|t| t == "tiered") {
+    if tokens
+        .iter()
+        .any(|t| matches!(t.as_str(), "tiered" | "argon" | "worker" | "orchestrator" | "agent"))
+    {
         return true;
     }
     let is_gemini = tokens.first().map(|t| t == "gemini").unwrap_or(false);
     let has_flash = tokens.iter().any(|t| t == "flash");
-    let is_v3 = tokens
-        .iter()
-        .any(|t| t == "3" || t.starts_with("3."));
-    is_gemini && has_flash && is_v3
+    let is_v3 = tokens.iter().any(|t| t == "3" || t.starts_with("3."));
+    if is_gemini && has_flash && is_v3 {
+        return true;
+    }
+    let is_claude = tokens.first().map(|t| t == "claude").unwrap_or(false);
+    let is_v4 = tokens.iter().any(|t| t == "4" || t.starts_with("4."));
+    is_claude && is_v4
 }
 
 /// 从单个 .db / .db-wal 二进制字节流中提取 Protobuf field 28 (0xe2 0x01 <len> <modelId> 0xf2 0x01) 记录的完整显示模型名
@@ -171,13 +186,24 @@ pub fn extract_base_models_from_bytes(buf: &[u8]) -> Vec<String> {
 }
 
 /// 扫描本地会话目录（同时读取 .db 与活跃 SQLite WAL 文件 .db-wal），
-/// 返回按名称排序的去重基础模型列表与最近一次会话使用的真实完整模型名（最多扫描最近 80 个会话）
+/// 合并内置现役主力基础模型预设，返回按名称排序的去重基础模型列表与最近一次会话使用的真实完整模型名（最多扫描最近 80 个会话）
 pub fn discover_local_models_summary(conversations_dir: &Path) -> LocalModelsSummary {
+    let mut set: BTreeSet<String> = BUILTIN_ACTIVE_BASE_MODELS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
     if !conversations_dir.exists() {
-        return LocalModelsSummary::default();
+        return LocalModelsSummary {
+            base_models: set.into_iter().collect(),
+            recent_model: None,
+        };
     }
     let Ok(entries) = fs::read_dir(conversations_dir) else {
-        return LocalModelsSummary::default();
+        return LocalModelsSummary {
+            base_models: set.into_iter().collect(),
+            recent_model: None,
+        };
     };
 
     // 按会话主文件名合并 .db 与 .db-wal，以两者最新修改时间排序
@@ -222,7 +248,6 @@ pub fn discover_local_models_summary(conversations_dir: &Path) -> LocalModelsSum
     let mut convs: Vec<ConvEntry> = conv_map.into_values().collect();
     convs.sort_by(|a, b| b.latest_mtime.cmp(&a.latest_mtime));
 
-    let mut set = BTreeSet::new();
     let mut recent_model: Option<String> = None;
 
     for conv in convs.into_iter().take(80) {
@@ -300,10 +325,19 @@ mod tests {
         );
         assert!(is_deprecated_base_model("Gemini 3.8 Flash"));
         assert!(is_deprecated_base_model("Gemini 3.6 Flash"));
+        assert!(is_deprecated_base_model("Gemini 4 Argon"));
+        assert!(is_deprecated_base_model("Gemini 4 Argon Tiered"));
         assert!(is_deprecated_base_model("Gemini 4 Hydrogen Tiered"));
         assert!(is_deprecated_base_model("Tiered"));
+        assert!(is_deprecated_base_model("Claude Opus 4.6 Thinking"));
+        assert!(is_deprecated_base_model("Gemini Flash Worker Agy"));
+        assert!(is_deprecated_base_model("Gemini Pro Agent"));
+        assert!(is_deprecated_base_model("Gemini Pro Orchestrator Neon"));
         assert!(!is_deprecated_base_model("Gemini 4 Hydrogen"));
         assert!(!is_deprecated_base_model("Gemini 4 Neon"));
+        assert!(!is_deprecated_base_model("Gemini 4 Carbon"));
+        assert!(!is_deprecated_base_model("Claude Opus 5.5"));
+        assert!(!is_deprecated_base_model("Claude Sonnet 5.5"));
     }
 
     #[test]
@@ -327,10 +361,13 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
-        // 模拟主 .db 包含已下线的 3.8 Flash 与归并后的 tiered 模型，.db-wal 包含最新活跃模型记录
+        // 模拟主 .db 包含已下线的 3.8 Flash、Argon、Claude 4.6 与内部 Worker，.db-wal 包含最新活跃模型记录
         let mut db_bytes = b"SQLite format 3\0".to_vec();
         db_bytes.extend_from_slice(&make_frame(b"gemini-3.8-flash-high"));
         db_bytes.extend_from_slice(&make_frame(b"gemini-3.6-flash-medium"));
+        db_bytes.extend_from_slice(&make_frame(b"gemini-4-argon-high"));
+        db_bytes.extend_from_slice(&make_frame(b"claude-opus-4-6-thinking"));
+        db_bytes.extend_from_slice(&make_frame(b"gemini-flash-worker-agy"));
         db_bytes.extend_from_slice(&make_frame(b"gemini-4-hydrogen-tiered-high"));
         fs::write(tmp.join("11111111-2222-3333-4444-555555555555.db"), db_bytes).unwrap();
         fs::write(
@@ -342,7 +379,13 @@ mod tests {
         let summary = discover_local_models_summary(&tmp);
         assert_eq!(
             summary.base_models,
-            vec!["Claude Opus 5.5".to_string(), "Gemini 4 Hydrogen".to_string()]
+            vec![
+                "Claude Opus 5.5".to_string(),
+                "Claude Sonnet 5.5".to_string(),
+                "Gemini 4 Carbon".to_string(),
+                "Gemini 4 Hydrogen".to_string(),
+                "Gemini 4 Neon".to_string(),
+            ]
         );
         assert_eq!(summary.recent_model.as_deref(), Some("Claude Opus 5.5 High"));
 
