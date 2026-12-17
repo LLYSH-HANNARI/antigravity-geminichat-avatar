@@ -1,6 +1,6 @@
 [package]
 name = "ag-geminichat-avatar"
-version = "2.1.2"
+version = "2.1.3"
 edition = "2021"
 description = "Antigravity 2.0 GeminiChat Avatar installer, ASAR patcher, Sidecar UI server, auto-updater and self-healer"
 
