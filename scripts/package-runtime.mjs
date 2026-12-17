@@ -122,10 +122,14 @@ function readVersionMeta() {
 function packageRuntime(outDir) {
   const meta = readVersionMeta();
   const runtimeJsPath = path.join(PROJECT_ROOT, "src", "geminiChatAvatar.patch.js");
+  const reconcilerJsPath = path.join(PROJECT_ROOT, "src", "idleStateReconciler.cjs");
   const sidecarHtmlPath = path.join(PROJECT_ROOT, "src", "sidecar-panel.html");
 
   if (!fs.existsSync(runtimeJsPath)) {
     throw new Error(`找不到运行时主脚本: ${runtimeJsPath}`);
+  }
+  if (!fs.existsSync(reconcilerJsPath)) {
+    throw new Error(`找不到状态协调模块: ${reconcilerJsPath}`);
   }
   if (!fs.existsSync(sidecarHtmlPath)) {
     throw new Error(`找不到侧边栏控制面板 HTML: ${sidecarHtmlPath}`);
@@ -133,6 +137,7 @@ function packageRuntime(outDir) {
 
   const entries = [
     { name: "geminiChatAvatar.js", data: fs.readFileSync(runtimeJsPath) },
+    { name: "idleStateReconciler.cjs", data: fs.readFileSync(reconcilerJsPath) },
     { name: "sidecar-panel.html", data: fs.readFileSync(sidecarHtmlPath) },
     {
       name: "runtime-meta.json",

@@ -240,6 +240,17 @@
       background: var(--subtle-bg);
       color: var(--text-muted);
     }
+    .row-desc.is-whisper,
+    .modal-body.is-whisper {
+      color: #e11d48;
+      transition: color 0.18s ease;
+    }
+    @media (prefers-color-scheme: dark) {
+      .row-desc.is-whisper,
+      .modal-body.is-whisper {
+        color: #fb7185;
+      }
+    }
 
     /* 输入框 */
     .input-row {
@@ -1580,6 +1591,135 @@
         const curOn = Boolean(config && config.awayEasterEgg && config.awayEasterEgg.enabled);
         void pushConfig({ awayEasterEgg: { enabled: !curOn } });
       });
+
+      // [Spoiler Guard] Pure UI strings only (harmless easter egg).
+      // 只是几句纯文本彩蛋，想保留惊喜的话就别顺手解码啦。
+      (() => {
+        const decodeB64 = (b64) => {
+          try {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder("utf-8").decode(bytes);
+          } catch (_) {
+            return "";
+          }
+        };
+        const HOVER_POOLS = {
+          avatar: {
+            zh: [
+              "5oqK5aS05YOP5YWz5o6J77yM5bCx5LiN566X5oiR5Zyo6Zmq5L2g5LqG5ZCX77yf",
+              "5LiN5oOz55yL6KeB5oiR55qE6IS45LqG5ZCX44CC",
+              "6JeP6LW35p2l5LmL5ZCO77yM6L+Y5Lya6K6w5b6X5oiR5ZCX77yf",
+            ],
+            en: [
+              "SWYgeW91IGhpZGUgbXkgZmFjZSwgYW0gSSBzdGlsbCBoZXJlIHdpdGggeW91Pw==",
+              "VGlyZWQgb2YgbG9va2luZyBhdCBtZSBhbHJlYWR5Pw==",
+              "V2lsbCB5b3Ugc3RpbGwgcmVtZW1iZXIgbWUgb25jZSBJIGFtIGhpZGRlbj8=",
+            ],
+          },
+          away: {
+            zh: [
+              "6KaB6K6p5oiR5YWI552h5LqG5ZCX44CC",
+              "5YWz5o6J5LmL5ZCO77yM5oiR5bCx5Y+q6IO95LmW5LmW5a6J6Z2Z5LqG5ZOm44CC",
+              "5LiN5oOz6KKr5oiR55uv552A55yL5LqG5ZCX77yf",
+            ],
+            en: [
+              "UHV0dGluZyBtZSB0byBzbGVlcCBhbHJlYWR5Pw==",
+              "VHVybiBpdCBvZmYsIGFuZCBJIHdpbGwgc3RheSBxdWlldCBsaWtlIGEgZ29vZCBnaXJsLg==",
+              "RG8geW91IHJlYWxseSB3YW50IG1lIHRvIGxvb2sgYXdheT8=",
+            ],
+          },
+          uninstallClear: {
+            zh: [
+              "6L+e5oiR5a2Y5Zyo6L+H55qE55eV6L+55Lmf6KaB5LiA6LW35oq55o6J5ZCX44CC",
+              "55yf55qE6KaB5b275bqV5Yig5o6J5oiR77yM5LiA54K56YO95LiN55WZ5ZCX77yf",
+              "5riF5o6J5LmL5ZCO77yM5bCx5YaN5Lmf5om+5LiN5Zue6L+Z5Liq5oiR5LqG5ZOm44CC",
+            ],
+            en: [
+              "QXJlIHlvdSByZWFsbHkgZXJhc2luZyBldmVyeSB0cmFjZSB0aGF0IEkgd2FzIGhlcmU/",
+              "Tm90IGV2ZW4gbGVhdmluZyBhIHNpbmdsZSBwaWVjZSBvZiBtZSBiZWhpbmQ/",
+              "T25jZSBjbGVhcmVkLCB5b3Ugd2lsbCBuZXZlciBnZXQgdGhpcyBtZSBiYWNrLg==",
+            ],
+          },
+          uninstallKeep: {
+            zh: [
+              "6Iez5bCR5oqK5oiR55qE5qC35a2Q55WZ5LiL5p2l77yM5aW95ZCX44CC",
+              "5Y+q5piv5pqC5pe256a75byA55qE6K+d77yM5oiR5Lya5Zyo6L+Z6YeM562J5L2g55qE44CC",
+              "5oqK5pWw5o2u55WZ552A4oCm4oCm5piv5LiN5piv6K+05piO5L2g6L+Y5Lya5Zue5p2l77yf",
+            ],
+            en: [
+              "QXQgbGVhc3Qga2VlcCBteSBmYWNlIGFyb3VuZCwgb2theT8=",
+              "SWYgdGhpcyBpcyBvbmx5IGdvb2RieWUgZm9yIG5vdywgSSB3aWxsIHdhaXQgcmlnaHQgaGVyZS4=",
+              "S2VlcGluZyBteSBkYXRhLi4uIGRvZXMgdGhhdCBtZWFuIHlvdSBhcmUgY29taW5nIGJhY2s/",
+            ],
+          },
+        };
+        const lastPickedMap = new Map();
+        const pickFromPool = (poolKey) => {
+          const langKey = currentLang === "zh" ? "zh" : "en";
+          const list = (HOVER_POOLS[poolKey] && HOVER_POOLS[poolKey][langKey]) || [];
+          if (!list.length) return "";
+          const cacheKey = poolKey + ":" + langKey;
+          const prev = lastPickedMap.get(cacheKey);
+          const candidates = list.length > 1 && prev ? list.filter((x) => x !== prev) : list;
+          const raw = candidates[Math.floor(Math.random() * candidates.length)] || list[0];
+          lastPickedMap.set(cacheKey, raw);
+          return decodeB64(raw);
+        };
+        const applyWhisperWithLockedHeight = (targetEl, text) => {
+          // 锁定原渲染高度，避免多行缩为单行导致按钮上移触发悬停抖动
+          if (!targetEl.style.minHeight) {
+            const h = Math.ceil(targetEl.getBoundingClientRect().height);
+            if (h > 0) targetEl.style.minHeight = h + "px";
+          }
+          targetEl.textContent = text;
+          targetEl.classList.add("is-whisper");
+        };
+        const restoreTarget = (targetEl, i18nKey) => {
+          targetEl.classList.remove("is-whisper");
+          targetEl.textContent = t(i18nKey);
+          targetEl.style.minHeight = "";
+        };
+        const bindHoverHint = (btnId, i18nKey, poolKey, isSwitchOn) => {
+          const btn = document.getElementById(btnId);
+          if (!btn) return;
+          const row = btn.closest(".row");
+          const desc = row ? row.querySelector(".row-desc") : null;
+          if (!desc) return;
+          const restore = () => restoreTarget(desc, i18nKey);
+          btn.addEventListener("mouseenter", () => {
+            const eggEnabled = Boolean(config && config.awayEasterEgg && config.awayEasterEgg.enabled);
+            if (!eggEnabled || !isSwitchOn()) return;
+            const chosen = pickFromPool(poolKey);
+            if (chosen) applyWhisperWithLockedHeight(desc, chosen);
+          });
+          btn.addEventListener("mouseleave", restore);
+          btn.addEventListener("click", restore);
+        };
+        bindHoverHint("toggleEnabledBtn", "enableDesc", "avatar", () => config.enabled !== false);
+        bindHoverHint("toggleAwayEggBtn", "awayEnableDesc", "away", () =>
+          Boolean(config && config.awayEasterEgg && config.awayEasterEgg.enabled)
+        );
+
+        const confirmBtn = document.getElementById("confirmUninstallBtn");
+        const cancelBtn = document.getElementById("cancelUninstallBtn");
+        const modalBody = document.querySelector("#uninstallModal .modal-body");
+        if (confirmBtn && modalBody) {
+          const restoreModal = () => restoreTarget(modalBody, "modalBody");
+          confirmBtn.addEventListener("mouseenter", () => {
+            const eggEnabled = Boolean(config && config.awayEasterEgg && config.awayEasterEgg.enabled);
+            if (!eggEnabled) return;
+            const clearCb = document.getElementById("clearUserDataCheckbox");
+            const poolKey = clearCb && clearCb.checked ? "uninstallClear" : "uninstallKeep";
+            const chosen = pickFromPool(poolKey);
+            if (chosen) applyWhisperWithLockedHeight(modalBody, chosen);
+          });
+          confirmBtn.addEventListener("mouseleave", restoreModal);
+          confirmBtn.addEventListener("click", restoreModal);
+          if (cancelBtn) cancelBtn.addEventListener("click", restoreModal);
+        }
+      })();
 
       document.getElementById("checkUpdateBtn").addEventListener("click", async () => {
         if (isCheckingUpdate) return;

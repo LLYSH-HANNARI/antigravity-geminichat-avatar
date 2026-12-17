@@ -16,6 +16,13 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
+let idleReconciler = null;
+try {
+  idleReconciler = require(path.join(__dirname, "idleStateReconciler.cjs"));
+} catch (_) {
+  idleReconciler = null;
+}
+
 const FIXED_AVATAR_SIZE = 50;
 const AVATAR_RESIZE_MAX_PX = 192;
 const MAX_CONV_DB_CACHE = 64;
@@ -2116,6 +2123,10 @@ function setupAvatarController(win) {
             conv.classList.toggle("geminichat-compact-mode", leftSpace < sizePx + 16);
           }
 
+          if (window.__agIdleReconciler && typeof window.__agIdleReconciler.onScanTick === "function") {
+            window.__agIdleReconciler.onScanTick(conv, convKey, turns.length);
+          }
+
           const validTurnSet = new Set(turns);
           document.querySelectorAll(".geminichat-avatar-turn").forEach((oldEl) => {
             if (!validTurnSet.has(oldEl)) {
@@ -2840,12 +2851,23 @@ function setupAvatarController(win) {
             window.__geminiChatAwayCtrl.clear();
           }
         }
+        if (window.__agIdleReconciler && typeof window.__agIdleReconciler.setEnabled === "function") {
+          window.__agIdleReconciler.setEnabled(Boolean(cfg.awayEasterEgg && cfg.awayEasterEgg.enabled));
+        }
 
         applyAvatars();
       })();
     `;
 
-    void targetWc.executeJavaScript(script).catch(() => {});
+    const reconcilerBoot =
+      idleReconciler && typeof idleReconciler.buildReconcilerBootstrapScript === "function"
+        ? idleReconciler.buildReconcilerBootstrapScript({
+            lang: detectSystemLang(),
+            debug: process.env.AG_GEMINICHAT_DEBUG_EGGS === "1",
+          })
+        : "";
+    const combinedScript = reconcilerBoot ? `${reconcilerBoot}\n${script}` : script;
+    void targetWc.executeJavaScript(combinedScript).catch(() => {});
   };
 
   const onConsoleMessage = (eventOrLevel, _level, messageArg) => {
@@ -3026,6 +3048,7 @@ function setupAvatarController(win) {
       return;
     }
 
+    const awayWasTriggered = wasAway || elapsedMins >= AWAY_TIER_THRESHOLDS[0];
     if (wasAway) {
       const useFlashback = triggeredTier >= 2;
       const holdMs = useFlashback ? AWAY_FLASHBACK_HOLD_MS : AWAY_TIER1_HOLD_MS;
@@ -3043,6 +3066,18 @@ function setupAvatarController(win) {
         `window.__geminiChatAwayCtrl && window.__geminiChatAwayCtrl.preview(${JSON.stringify(picked.text)}, ${holdMs}, ${JSON.stringify(fbText)}, ${AWAY_FLASHBACK_DURATION_MS});`
       );
     }
+
+    if (elapsedMins >= 1) {
+      evalInRenderer(
+        `window.__agIdleReconciler && window.__agIdleReconciler.onWindowReturn(${elapsedMins}, ${awayWasTriggered ? "true" : "false"});`
+      );
+    }
+  };
+
+  const onDevtoolsOpened = () => {
+    if (!latestAwayCfg || !latestAwayCfg.enabled) return;
+    if (!idleReconciler || typeof idleReconciler.buildDevtoolsBannerScript !== "function") return;
+    evalInRenderer(idleReconciler.buildDevtoolsBannerScript(detectSystemLang()));
   };
 
   if (win && typeof win.on === "function") {
@@ -3056,6 +3091,7 @@ function setupAvatarController(win) {
     targetWc.on("console-message", onConsoleMessage);
     targetWc.on("did-finish-load", onDidFinishLoad);
     targetWc.on("did-navigate-in-page", onDidNavigateInPage);
+    targetWc.on("devtools-opened", onDevtoolsOpened);
     if (!targetWc.isLoading() && isRealAppUrl(targetWc.getURL())) {
       const cfg = loadConfig();
       syncToRenderer(cfg, resolveAllAvatarUrls(cfg));
@@ -3098,6 +3134,9 @@ function setupAvatarController(win) {
                 window.__geminiChatAwayCtrl.clear();
               }
             }
+            if (window.__agIdleReconciler && typeof window.__agIdleReconciler.setEnabled === "function") {
+              window.__agIdleReconciler.setEnabled(Boolean(window.__geminiChatAvatarCfg.awayEasterEgg && window.__geminiChatAvatarCfg.awayEasterEgg.enabled));
+            }
             window.__geminiChatApplyAvatars();
             return true;
           })()`
@@ -3122,6 +3161,7 @@ function setupAvatarController(win) {
           targetWc.off("did-finish-load", onDidFinishLoad);
           targetWc.off("did-navigate-in-page", onDidNavigateInPage);
           targetWc.off("console-message", onConsoleMessage);
+          targetWc.off("devtools-opened", onDevtoolsOpened);
         }
       } catch (_) {
         // Ignore destroyed webContents
