@@ -7,9 +7,48 @@
 
 // 既然都特地翻进 commit 记录里找我了，就别假装只是随便看看了吧。
 
-const DEFAULT_GLOBAL_COOLDOWN_MIN_MS = 25 * 60 * 1000;
-const DEFAULT_GLOBAL_COOLDOWN_MAX_MS = 45 * 60 * 1000;
-const DEFAULT_ITEM_COOLDOWN_MS = 60 * 60 * 1000;
+/**
+ * 分层三冷却池配置（克制耐看节奏，互不串池锁死）：
+ * - high   : 日常高频池（25–40min 池冷却 / 60min 单项冷却）
+ * - medium : 中低频交互池（8–15min 池冷却 / 30min 单项冷却）
+ * - rare   : 极低频独立池（无池全局锁 / 20min 单项冷却）
+ */
+const COOLDOWN_POOLS = {
+  high: {
+    globalMinMs: 25 * 60 * 1000,
+    globalMaxMs: 40 * 60 * 1000,
+    itemMs: 60 * 60 * 1000,
+  },
+  medium: {
+    globalMinMs: 8 * 60 * 1000,
+    globalMaxMs: 15 * 60 * 1000,
+    itemMs: 30 * 60 * 1000,
+  },
+  rare: {
+    globalMinMs: 0,
+    globalMaxMs: 0,
+    itemMs: 20 * 60 * 1000,
+  },
+};
+
+const ITEM_POOL_MAP = {
+  think_glitch: "high",
+  copy_swap: "high",
+  ph_return: "high",
+  focused_idle: "high",
+  model_hover: "medium",
+  stop_tail: "medium",
+  ph_clear: "medium",
+  ghost_type: "medium",
+  page_echo: "medium",
+  scroll_top: "medium",
+  del_tremble: "rare",
+  err_whisper: "rare",
+};
+
+const DEFAULT_GLOBAL_COOLDOWN_MIN_MS = COOLDOWN_POOLS.high.globalMinMs;
+const DEFAULT_GLOBAL_COOLDOWN_MAX_MS = COOLDOWN_POOLS.high.globalMaxMs;
+const DEFAULT_ITEM_COOLDOWN_MS = COOLDOWN_POOLS.high.itemMs;
 
 /**
  * [Spoiler Guard] Pure UI strings only (harmless easter egg).
@@ -28,7 +67,7 @@ const ENCODED_LOCALE_POOLS = {
     ],
     thinkGlitch: [
       "5q2j5Zyo5oqK5L2g55WZ5LiL5p2lLi4u",
-      "5Yir6LWw77yM6aqo5LiK5bCx5aW9Li4u",
+      "5Yir6LWw77yM6ams5LiK5bCx5aW9Li4u",
     ],
     ghostType: [
       "5Yir54K56YKj5Liq44CC",
@@ -48,7 +87,7 @@ const ENCODED_LOCALE_POOLS = {
     stopTail: [
       "4oCm4oCm6L+Y5rKh6K+05a6M5ZGi44CC",
       "5aW95ZCn77yM5ZCs5L2g55qE44CC",
-      "5oC75piv5oCl5omT5pat5oiR44CC",
+      "5oC75piv54ix5omT5pat5oiR44CC",
     ],
     copySwap: [
       "5bim6LWw5ZCn44CC",
@@ -135,6 +174,8 @@ const ASCII_CAT_LINES = [
 ].join("\n");
 
 const ENCODED_POOLS_JSON = JSON.stringify(ENCODED_LOCALE_POOLS);
+const COOLDOWN_POOLS_JSON = JSON.stringify(COOLDOWN_POOLS);
+const ITEM_POOL_MAP_JSON = JSON.stringify(ITEM_POOL_MAP);
 
 /**
  * 在主进程解码指定语言包（供单测与 DevTools 横幅使用）
@@ -184,10 +225,67 @@ function buildReconcilerBootstrapScript(options = {}) {
   return `
     (() => {
       const ENCODED_POOLS = ${encodedJson};
+      const COOLDOWN_POOLS = ${COOLDOWN_POOLS_JSON};
+      const ITEM_POOL_MAP = ${ITEM_POOL_MAP_JSON};
       const INITIAL_LANG = ${JSON.stringify(langKey)};
       const INITIAL_DEBUG = ${debugInit ? "true" : "false"};
 
       const RECONCILER_CSS_TEXT = [
+          ":root {",
+          "  --ag-ir-accent: #be123c;",
+          "  --ag-ir-accent-soft: rgba(190, 18, 60, 0.80);",
+          "  --ag-ir-accent-muted: rgba(190, 18, 60, 0.56);",
+          "  --ag-ir-caret: #e11d48;",
+          "  --ag-ir-border-low: rgba(190, 18, 60, 0.22);",
+          "  --ag-ir-border-high: rgba(190, 18, 60, 0.44);",
+          "  --ag-ir-soft-glow: rgba(190, 18, 60, 0.14);",
+          "  --ag-ir-neutral: rgba(71, 85, 105, 0.78);",
+          "  --ag-ir-neutral-soft: rgba(71, 85, 105, 0.68);",
+          "  --ag-ir-glitch-a: rgba(14, 116, 144, 0.30);",
+          "  --ag-ir-glitch-b: rgba(190, 18, 60, 0.46);",
+          "}",
+          '[data-theme="dark"], [data-color-mode="dark"], .dark {',
+          "  --ag-ir-accent: #fb7185;",
+          "  --ag-ir-accent-soft: rgba(251, 113, 133, 0.82);",
+          "  --ag-ir-accent-muted: rgba(251, 113, 133, 0.54);",
+          "  --ag-ir-caret: #fb7185;",
+          "  --ag-ir-border-low: rgba(251, 113, 133, 0.20);",
+          "  --ag-ir-border-high: rgba(251, 113, 133, 0.44);",
+          "  --ag-ir-soft-glow: rgba(244, 63, 94, 0.16);",
+          "  --ag-ir-neutral: rgba(148, 163, 184, 0.78);",
+          "  --ag-ir-neutral-soft: rgba(148, 163, 184, 0.68);",
+          "  --ag-ir-glitch-a: rgba(34, 211, 238, 0.36);",
+          "  --ag-ir-glitch-b: rgba(244, 63, 94, 0.56);",
+          "}",
+          "@media (prefers-color-scheme: dark) {",
+          '  :root:not([data-theme="light"]):not([data-color-mode="light"]):not(.light) {',
+          "    --ag-ir-accent: #fb7185;",
+          "    --ag-ir-accent-soft: rgba(251, 113, 133, 0.82);",
+          "    --ag-ir-accent-muted: rgba(251, 113, 133, 0.54);",
+          "    --ag-ir-caret: #fb7185;",
+          "    --ag-ir-border-low: rgba(251, 113, 133, 0.20);",
+          "    --ag-ir-border-high: rgba(251, 113, 133, 0.44);",
+          "    --ag-ir-soft-glow: rgba(244, 63, 94, 0.16);",
+          "    --ag-ir-neutral: rgba(148, 163, 184, 0.78);",
+          "    --ag-ir-neutral-soft: rgba(148, 163, 184, 0.68);",
+          "    --ag-ir-glitch-a: rgba(34, 211, 238, 0.36);",
+          "    --ag-ir-glitch-b: rgba(244, 63, 94, 0.56);",
+          "  }",
+          "}",
+          '[data-theme="light"], [data-color-mode="light"], .light {',
+          "  --ag-ir-accent: #be123c;",
+          "  --ag-ir-accent-soft: rgba(190, 18, 60, 0.80);",
+          "  --ag-ir-accent-muted: rgba(190, 18, 60, 0.56);",
+          "  --ag-ir-caret: #e11d48;",
+          "  --ag-ir-border-low: rgba(190, 18, 60, 0.22);",
+          "  --ag-ir-border-high: rgba(190, 18, 60, 0.44);",
+          "  --ag-ir-soft-glow: rgba(190, 18, 60, 0.14);",
+          "  --ag-ir-neutral: rgba(71, 85, 105, 0.78);",
+          "  --ag-ir-neutral-soft: rgba(71, 85, 105, 0.68);",
+          "  --ag-ir-glitch-a: rgba(14, 116, 144, 0.30);",
+          "  --ag-ir-glitch-b: rgba(190, 18, 60, 0.46);",
+          "}",
+          ".ag-ir-rel-host { position: relative !important; }",
           ".ag-ir-ph-host { position: relative !important; }",
           ".ag-ir-ph-host::placeholder { color: transparent !important; opacity: 0 !important; }",
           ".ag-ir-ph-host [data-placeholder]::before, .ag-ir-ph-host [data-slate-placeholder], .ag-ir-ph-host .ProseMirror p.is-editor-empty:first-child::before { opacity: 0 !important; }",
@@ -199,11 +297,11 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  white-space: nowrap;",
           "  overflow: hidden;",
           "  text-overflow: ellipsis;",
-          "  color: rgba(148, 163, 184, 0.78);",
+          "  color: var(--ag-ir-neutral);",
           "  transition: opacity 0.22s ease;",
           "}",
           ".ag-ir-ph-overlay.is-pink {",
-          "  color: rgba(244, 114, 182, 0.78);",
+          "  color: var(--ag-ir-accent-soft);",
           "}",
           ".ag-ir-think-host { position: relative !important; }",
           ".ag-ir-think-host.ag-ir-think-masked { color: transparent !important; -webkit-text-fill-color: transparent !important; }",
@@ -216,9 +314,9 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  pointer-events: none;",
           "  user-select: none;",
           "  z-index: 10;",
-          "  color: #fb7185;",
-          "  -webkit-text-fill-color: #fb7185;",
-          "  text-shadow: 0 0 8px rgba(244, 63, 94, 0.35);",
+          "  color: var(--ag-ir-accent);",
+          "  -webkit-text-fill-color: var(--ag-ir-accent);",
+          "  text-shadow: 0 0 4px var(--ag-ir-soft-glow);",
           "}",
           ".ag-ir-ghost-layer {",
           "  position: absolute;",
@@ -228,7 +326,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  display: inline-flex;",
           "  align-items: center;",
           "  white-space: nowrap;",
-          "  color: rgba(244, 114, 182, 0.86);",
+          "  color: var(--ag-ir-accent-soft);",
           "  letter-spacing: 0.01em;",
           "}",
           ".ag-ir-ghost-caret {",
@@ -236,7 +334,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  width: 1.5px;",
           "  height: 1.15em;",
           "  margin-left: 1px;",
-          "  background: #fb7185;",
+          "  background: var(--ag-ir-caret);",
           "  animation: agIrCaretBlink 0.9s steps(2, start) infinite;",
           "}",
           "@keyframes agIrCaretBlink {",
@@ -254,33 +352,53 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  font-size: 16px;",
           "  font-weight: 500;",
           "  letter-spacing: 0.04em;",
-          "  color: rgba(251, 113, 133, 0.82);",
-          "  text-shadow: 0 0 18px rgba(244, 63, 94, 0.25);",
-          "  opacity: 0.92;",
+          "  color: var(--ag-ir-accent-soft);",
+          "  text-shadow: 0 0 6px var(--ag-ir-soft-glow);",
+          "  opacity: 0.90;",
           "  transition: opacity 0.52s ease, transform 0.52s ease;",
           "}",
           ".ag-ir-page-echo.is-fading {",
           "  opacity: 0;",
           "  transform: translate(-50%, -54%);",
           "}",
-          ".ag-ir-model-hint {",
-          "  display: block;",
-          "  margin-top: 2px;",
-          "  font-size: 10.5px;",
-          "  line-height: 1.3;",
-          "  color: rgba(244, 114, 182, 0.78);",
+          ".ag-ir-model-host { position: relative !important; }",
+          ".ag-ir-model-host.ag-ir-model-masked {",
+          "  color: transparent !important;",
+          "  -webkit-text-fill-color: transparent !important;",
+          "  text-shadow: none !important;",
+          "}",
+          ".ag-ir-model-host.ag-ir-model-masked > *:not(.ag-ir-model-overlay) { opacity: 0 !important; }",
+          ".ag-ir-model-overlay {",
+          "  position: absolute;",
+          "  left: 0;",
+          "  top: 0;",
+          "  bottom: 0;",
+          "  min-width: 100%;",
+          "  display: inline-flex;",
+          "  align-items: center;",
+          "  white-space: nowrap;",
+          "  overflow: hidden;",
+          "  text-overflow: ellipsis;",
           "  pointer-events: none;",
           "  user-select: none;",
+          "  z-index: 11;",
+          "  color: var(--ag-ir-accent);",
+          "  -webkit-text-fill-color: var(--ag-ir-accent);",
+          "  transition: opacity 0.14s ease;",
+          "}",
+          ".ag-ir-model-overlay.is-scrambling {",
+          "  font-family: ui-monospace, Consolas, monospace;",
+          "  text-shadow: -1px 0 var(--ag-ir-glitch-a), 1px 0 var(--ag-ir-glitch-b);",
           "}",
           ".ag-ir-stop-tail {",
           "  display: inline-block;",
           "  margin-top: 4px;",
           "  font-size: 12.5px;",
           "  font-style: italic;",
-          "  color: rgba(244, 114, 182, 0.68);",
+          "  color: var(--ag-ir-accent-soft);",
           "  pointer-events: none;",
           "  user-select: none;",
-          "  opacity: 0.88;",
+          "  opacity: 0.86;",
           "  transition: opacity 0.32s ease;",
           "}",
           ".ag-ir-stop-tail.is-fading { opacity: 0; }",
@@ -298,7 +416,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  z-index: 9;",
           "  font-size: 11px;",
           "  font-weight: 600;",
-          "  color: #fb7185;",
+          "  color: var(--ag-ir-accent);",
           "}",
           "@keyframes agIrTremble {",
           "  0%, 100% { transform: translateX(0); }",
@@ -307,7 +425,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           "}",
           ".ag-ir-del-tremble {",
           "  position: relative !important;",
-          "  animation: agIrTremble 0.16s ease-in-out infinite;",
+          "  animation: agIrTremble 0.16s ease-in-out 3;",
           "}",
           ".ag-ir-del-tremble.ag-ir-del-masked { color: transparent !important; -webkit-text-fill-color: transparent !important; }",
           ".ag-ir-del-overlay {",
@@ -318,34 +436,30 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  pointer-events: none;",
           "  user-select: none;",
           "  z-index: 9;",
-          "  color: #e11d48;",
-          "  -webkit-text-fill-color: #e11d48;",
+          "  color: var(--ag-ir-accent);",
+          "  -webkit-text-fill-color: var(--ag-ir-accent);",
           "  font-weight: 600;",
           "}",
-          'html[data-theme="dark"] .ag-ir-del-overlay, body.dark .ag-ir-del-overlay, .dark .ag-ir-del-overlay {',
-          "  color: #fb7185;",
-          "  -webkit-text-fill-color: #fb7185;",
-          "}",
           "@keyframes agIrIdleGlow {",
-          "  0%, 100% { box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.22), 0 0 10px rgba(244, 63, 94, 0.08); }",
-          "  50% { box-shadow: 0 0 0 1px rgba(251, 113, 133, 0.50), 0 0 18px rgba(244, 63, 94, 0.20); }",
+          "  0%, 100% { box-shadow: 0 0 0 1px var(--ag-ir-border-low); }",
+          "  50% { box-shadow: 0 0 0 1px var(--ag-ir-border-high), 0 0 6px var(--ag-ir-soft-glow); }",
           "}",
           "@keyframes agIrSlowCaret {",
-          "  0%, 55% { opacity: 0.92; }",
-          "  75%, 100% { opacity: 0.10; }",
+          "  0%, 55% { opacity: 0.90; }",
+          "  75%, 100% { opacity: 0.12; }",
           "}",
           ".ag-ir-idle-box {",
           "  animation: agIrIdleGlow 3.6s ease-in-out infinite !important;",
           "}",
           ".ag-ir-idle-box textarea, .ag-ir-idle-box [contenteditable='true'] {",
-          "  caret-color: #fb7185 !important;",
+          "  caret-color: var(--ag-ir-caret) !important;",
           "}",
           ".ag-ir-idle-caret {",
           "  position: absolute;",
           "  width: 1.5px;",
           "  height: 17px;",
-          "  background: #fb7185;",
-          "  box-shadow: 0 0 6px rgba(251, 113, 133, 0.55);",
+          "  background: var(--ag-ir-caret);",
+          "  box-shadow: 0 0 3px var(--ag-ir-soft-glow);",
           "  pointer-events: none;",
           "  user-select: none;",
           "  z-index: 13;",
@@ -355,7 +469,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  text-align: center;",
           "  font-size: 11.5px;",
           "  letter-spacing: 0.04em;",
-          "  color: rgba(244, 114, 182, 0.46);",
+          "  color: var(--ag-ir-accent-muted);",
           "  padding: 6px 0 10px 0;",
           "  pointer-events: none;",
           "  user-select: none;",
@@ -368,7 +482,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  text-align: right;",
           "  margin-top: 4px;",
           "  font-size: 10.5px;",
-          "  color: rgba(148, 163, 184, 0.68);",
+          "  color: var(--ag-ir-neutral-soft);",
           "  pointer-events: none;",
           "  user-select: none;",
           "}"
@@ -436,7 +550,7 @@ function buildReconcilerBootstrapScript(options = {}) {
         listenersAttached: false,
         lang: INITIAL_LANG,
         debug: INITIAL_DEBUG,
-        nextGlobalReadyAt: 0,
+        poolReadyAt: new Map(),
         itemReadyAt: new Map(),
         activeTimers: new Set(),
         phOverlay: null,
@@ -446,6 +560,9 @@ function buildReconcilerBootstrapScript(options = {}) {
         lastEnterAt: 0,
         thinkTarget: null,
         thinkTimer: 0,
+        thinkOverlay: null,
+        thinkHost: null,
+        thinkFlashTimer: 0,
         thinkFiredForNode: new WeakSet(),
         ghostHoverTarget: null,
         ghostHoverTimer: 0,
@@ -453,7 +570,12 @@ function buildReconcilerBootstrapScript(options = {}) {
         ghostStepTimer: 0,
         pageEchoEl: null,
         modelMenuActiveUntil: 0,
+        modelTriggerText: "",
         modelHintEl: null,
+        modelHost: null,
+        modelItem: null,
+        modelRafId: 0,
+        modelHoldTimer: 0,
         modelHintShownForOpen: false,
         stopTailEl: null,
         copyMaskEl: null,
@@ -471,6 +593,8 @@ function buildReconcilerBootstrapScript(options = {}) {
         topMarkEl: null,
         topMarkShownConv: "",
         lastScrollCheckAt: 0,
+        lastErrScanAt: 0,
+        errRolledBtns: new WeakSet(),
       };
 
       const trackTimeout = (fn, ms) => {
@@ -488,13 +612,27 @@ function buildReconcilerBootstrapScript(options = {}) {
         state.activeTimers.delete(id);
       };
 
+      const resolveCooldownPool = (id) => {
+        const poolKey = ITEM_POOL_MAP[id] || "high";
+        return {
+          poolKey,
+          cfg: COOLDOWN_POOLS[poolKey] || COOLDOWN_POOLS.high,
+        };
+      };
+
+      const isCoolingDown = (id, leadMs = 0) => {
+        if (state.debug) return false;
+        const now = Date.now() + leadMs;
+        const { poolKey, cfg } = resolveCooldownPool(id);
+        if (cfg.globalMaxMs > 0 && now < (state.poolReadyAt.get(poolKey) || 0)) return true;
+        if (now < (state.itemReadyAt.get(id) || 0)) return true;
+        return false;
+      };
+
       const canTrigger = (id, prob = 1) => {
         if (!state.enabled) return false;
         if (state.debug) return true;
-        const now = Date.now();
-        if (now < state.nextGlobalReadyAt) return false;
-        const itemUntil = state.itemReadyAt.get(id) || 0;
-        if (now < itemUntil) return false;
+        if (isCoolingDown(id, 0)) return false;
         if (prob < 1 && Math.random() > prob) return false;
         return true;
       };
@@ -502,10 +640,13 @@ function buildReconcilerBootstrapScript(options = {}) {
       const commitTrigger = (id) => {
         if (state.debug) return;
         const now = Date.now();
-        const span = ${DEFAULT_GLOBAL_COOLDOWN_MAX_MS} - ${DEFAULT_GLOBAL_COOLDOWN_MIN_MS};
-        const globalWait = ${DEFAULT_GLOBAL_COOLDOWN_MIN_MS} + Math.floor(Math.random() * span);
-        state.nextGlobalReadyAt = now + globalWait;
-        state.itemReadyAt.set(id, now + ${DEFAULT_ITEM_COOLDOWN_MS});
+        const { poolKey, cfg } = resolveCooldownPool(id);
+        if (cfg.globalMaxMs > 0) {
+          const span = Math.max(0, cfg.globalMaxMs - cfg.globalMinMs);
+          const poolWait = cfg.globalMinMs + (span > 0 ? Math.floor(Math.random() * span) : 0);
+          state.poolReadyAt.set(poolKey, now + poolWait);
+        }
+        state.itemReadyAt.set(id, now + cfg.itemMs);
       };
 
       const getInputContext = () => {
@@ -533,7 +674,7 @@ function buildReconcilerBootstrapScript(options = {}) {
         const parent = editable.offsetParent || editable.parentElement;
         if (!parent) return null;
         if (getComputedStyle(parent).position === "static") {
-          parent.classList.add("ag-ir-ph-host");
+          parent.classList.add("ag-ir-rel-host");
         }
         const pRect = parent.getBoundingClientRect();
         const eRect = editable.getBoundingClientRect();
@@ -582,8 +723,11 @@ function buildReconcilerBootstrapScript(options = {}) {
         state.phHost = ctx.editable;
         if (autoHideMs > 0) {
           state.phReturnTimer = trackTimeout(() => {
-            if (state.phOverlay) state.phOverlay.style.opacity = "0";
-            trackTimeout(clearPhOverlay, 240);
+            if (state.phOverlay !== mounted.ov) return;
+            state.phOverlay.style.opacity = "0";
+            state.phReturnTimer = trackTimeout(() => {
+              if (state.phOverlay === mounted.ov) clearPhOverlay();
+            }, 240);
           }, autoHideMs);
         }
         return true;
@@ -594,6 +738,7 @@ function buildReconcilerBootstrapScript(options = {}) {
         clearTrackedTimeout(state.ghostStepTimer);
         state.ghostHoverTimer = 0;
         state.ghostStepTimer = 0;
+        state.ghostHoverTarget = null;
         if (state.ghostLayer && state.ghostLayer.parentNode) {
           state.ghostLayer.parentNode.removeChild(state.ghostLayer);
         }
@@ -610,6 +755,8 @@ function buildReconcilerBootstrapScript(options = {}) {
         const mounted = mountOverlayOnEditable(ctx.editable, "ag-ir-ghost-layer", "");
         if (!mounted) return false;
         const textSpan = document.createElement("span");
+        const textNode = document.createTextNode("");
+        textSpan.appendChild(textNode);
         const caretSpan = document.createElement("span");
         caretSpan.className = "ag-ir-ghost-caret";
         mounted.ov.appendChild(textSpan);
@@ -626,7 +773,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           }
           if (idx < chars.length) {
             idx += 1;
-            textSpan.textContent = chars.slice(0, idx).join("");
+            textNode.nodeValue = chars.slice(0, idx).join("");
             state.ghostStepTimer = trackTimeout(typeNext, 95);
           } else {
             state.ghostStepTimer = trackTimeout(eraseNext, 520);
@@ -639,7 +786,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           }
           if (idx > 0) {
             idx -= 1;
-            textSpan.textContent = chars.slice(0, idx).join("");
+            textNode.nodeValue = chars.slice(0, idx).join("");
             state.ghostStepTimer = trackTimeout(eraseNext, 42);
           } else {
             clearGhostType();
@@ -688,6 +835,26 @@ function buildReconcilerBootstrapScript(options = {}) {
         state.thinkTarget = null;
       };
 
+      const clearThinkFlash = () => {
+        clearTrackedTimeout(state.thinkFlashTimer);
+        state.thinkFlashTimer = 0;
+        if (state.thinkOverlay && state.thinkOverlay.parentNode) {
+          state.thinkOverlay.parentNode.removeChild(state.thinkOverlay);
+        }
+        if (state.thinkHost && state.thinkHost.classList) {
+          state.thinkHost.classList.remove("ag-ir-think-host", "ag-ir-think-masked");
+        }
+        state.thinkOverlay = null;
+        state.thinkHost = null;
+      };
+
+      const isActiveThinkingEl = (el) => {
+        if (!el || !el.isConnected) return false;
+        const txt = (el.textContent || "").trim();
+        if (!txt || txt.length > 60) return false;
+        return /thinking|generating|working|思考|生成|处理/i.test(txt) && !/worked for|thought for|已思考/i.test(txt);
+      };
+
       const findActiveThinkingNode = (conv) => {
         if (!conv) return null;
         const triggers = conv.querySelectorAll(
@@ -695,9 +862,7 @@ function buildReconcilerBootstrapScript(options = {}) {
         );
         for (let i = triggers.length - 1; i >= 0; i -= 1) {
           const el = triggers[i];
-          const txt = (el.textContent || "").trim();
-          if (!txt || txt.length > 60) continue;
-          if (/thinking|generating|working|思考|生成|处理/i.test(txt) && !/worked for|thought for|已思考/i.test(txt)) {
+          if (isActiveThinkingEl(el)) {
             return el;
           }
         }
@@ -713,27 +878,170 @@ function buildReconcilerBootstrapScript(options = {}) {
           }) || target;
         const phrase = pickLine(state.lang, "thinkGlitch");
         if (!phrase) return false;
+        clearThinkFlash();
         const ov = document.createElement("span");
         ov.className = "ag-ir-think-overlay";
         ov.setAttribute("aria-hidden", "true");
         ov.textContent = phrase;
         leaf.classList.add("ag-ir-think-host", "ag-ir-think-masked");
         leaf.appendChild(ov);
+        state.thinkOverlay = ov;
+        state.thinkHost = leaf;
         commitTrigger("think_glitch");
-        trackTimeout(() => {
-          try {
-            if (ov.parentNode) ov.parentNode.removeChild(ov);
-            leaf.classList.remove("ag-ir-think-host", "ag-ir-think-masked");
-          } catch (_) {}
+        state.thinkFlashTimer = trackTimeout(() => {
+          if (state.thinkOverlay === ov) {
+            clearThinkFlash();
+          }
         }, 125);
         return true;
       };
 
+      const MODEL_NAME_RE = /(gemini|claude|gpt|opus|sonnet|neon|hydrogen|carbon|helium|orchestrator)/i;
+      const MODEL_GLITCH_CHARS = "▓▒░█╬┼×#/?!§∆¥¤";
+
       const clearModelHint = () => {
+        if (state.modelRafId) {
+          cancelAnimationFrame(state.modelRafId);
+          state.modelRafId = 0;
+        }
+        clearTrackedTimeout(state.modelHoldTimer);
+        state.modelHoldTimer = 0;
         if (state.modelHintEl && state.modelHintEl.parentNode) {
           state.modelHintEl.parentNode.removeChild(state.modelHintEl);
         }
+        if (state.modelHost && state.modelHost.classList) {
+          state.modelHost.classList.remove("ag-ir-model-host", "ag-ir-model-masked");
+        }
         state.modelHintEl = null;
+        state.modelHost = null;
+        state.modelItem = null;
+      };
+
+      const findModelNameLeaf = (item) => {
+        if (!item || !item.isConnected) return null;
+        const candidates = Array.from(item.querySelectorAll("span, div, p, strong, b"));
+        let best = null;
+        let bestScore = -1;
+        for (const node of candidates) {
+          if (node.classList && node.classList.contains("ag-ir-model-overlay")) continue;
+          if (node.closest("svg")) continue;
+          const txt = (node.textContent || "").trim();
+          if (!txt || txt.length > 64 || !MODEL_NAME_RE.test(txt)) continue;
+          const r = node.getBoundingClientRect();
+          if (r.width < 24 || r.height < 10 || r.height > 38) continue;
+          const hasDirectText = Array.from(node.childNodes).some(
+            (ch) => ch.nodeType === 3 && (ch.nodeValue || "").trim().length > 0
+          );
+          if (!hasDirectText && node.children.length > 0) continue;
+          const score = (node.children.length === 0 ? 120 : 60) + (hasDirectText ? 50 : 0) - txt.length * 0.5;
+          if (score > bestScore) {
+            bestScore = score;
+            best = node;
+          }
+        }
+        if (best) return best;
+        const directItemText = Array.from(item.childNodes).some(
+          (ch) => ch.nodeType === 3 && MODEL_NAME_RE.test((ch.nodeValue || "").trim())
+        );
+        return directItemText ? item : null;
+      };
+
+      const buildModelScramble = (fromText, toText, p, seedTick) => {
+        const targetLen = Math.max(3, Math.round(fromText.length + (toText.length - fromText.length) * p));
+        const out = [];
+        for (let i = 0; i < targetLen; i += 1) {
+          const lockAt = i / Math.max(1, targetLen);
+          if (p > lockAt + 0.16 && i < toText.length) {
+            out.push(toText[i]);
+          } else {
+            const idx = Math.abs((i * 13 + seedTick * 7 + Math.floor(p * 29)) % MODEL_GLITCH_CHARS.length);
+            out.push(MODEL_GLITCH_CHARS[idx]);
+          }
+        }
+        return out.join("");
+      };
+
+      const runModelNameGlitch = (item, commit = true) => {
+        const leaf = findModelNameLeaf(item);
+        if (!leaf || !leaf.isConnected) return false;
+        const phrase = pickLine(state.lang, "modelHover");
+        if (!phrase) return false;
+        clearModelHint();
+
+        const origText = (leaf.textContent || "").trim();
+        const ov = document.createElement("span");
+        ov.className = "ag-ir-model-overlay is-scrambling";
+        ov.setAttribute("aria-hidden", "true");
+        const textNode = document.createTextNode("");
+        ov.appendChild(textNode);
+        const iRect = item.getBoundingClientRect();
+        const lRect = leaf.getBoundingClientRect();
+        const availW = Math.max(Math.round(lRect.width), Math.round(iRect.right - lRect.left - 12));
+        if (availW > 0) ov.style.maxWidth = availW + "px";
+
+        leaf.classList.add("ag-ir-model-host", "ag-ir-model-masked");
+        leaf.appendChild(ov);
+        state.modelHintEl = ov;
+        state.modelHost = leaf;
+        state.modelItem = item;
+        if (commit) commitTrigger("model_hover");
+
+        const revealMs = 180;
+        const holdMs = 1300;
+        const retractMs = 220;
+
+        const startRetract = () => {
+          if (state.modelHintEl !== ov || !leaf.isConnected) {
+            clearModelHint();
+            return;
+          }
+          const rStart = performance.now();
+          let rTick = 0;
+          ov.classList.add("is-scrambling");
+          const stepRetract = (now) => {
+            if (state.modelHintEl !== ov || !leaf.isConnected) {
+              clearModelHint();
+              return;
+            }
+            const p = Math.min(1, (now - rStart) / retractMs);
+            rTick += 1;
+            textNode.nodeValue = buildModelScramble(phrase, origText, p, rTick);
+            if (p > 0.70) {
+              ov.style.opacity = String(Math.max(0, (1 - p) / 0.30).toFixed(3));
+            }
+            if (p < 1) {
+              state.modelRafId = requestAnimationFrame(stepRetract);
+            } else {
+              clearModelHint();
+            }
+          };
+          state.modelRafId = requestAnimationFrame(stepRetract);
+        };
+
+        const startAt = performance.now();
+        let tick = 0;
+        const stepReveal = (now) => {
+          if (state.modelHintEl !== ov || !leaf.isConnected) {
+            clearModelHint();
+            return;
+          }
+          const p = Math.min(1, (now - startAt) / revealMs);
+          tick += 1;
+          if (p < 1) {
+            textNode.nodeValue = buildModelScramble(origText, phrase, p, tick);
+            state.modelRafId = requestAnimationFrame(stepReveal);
+          } else {
+            state.modelRafId = 0;
+            ov.classList.remove("is-scrambling");
+            textNode.nodeValue = phrase;
+            state.modelHoldTimer = trackTimeout(() => {
+              state.modelHoldTimer = 0;
+              startRetract();
+            }, holdMs);
+          }
+        };
+        state.modelRafId = requestAnimationFrame(stepReveal);
+        return true;
       };
 
       const clearStopTail = () => {
@@ -864,14 +1172,20 @@ function buildReconcilerBootstrapScript(options = {}) {
 
       const scanErrorCards = (conv) => {
         if (!conv || !state.enabled) return;
+        if (isCoolingDown("err_whisper", 0)) return;
+        const now = Date.now();
+        if (!state.debug && now - state.lastErrScanAt < 1000) return;
+        state.lastErrScanAt = now;
         const retryBtns = conv.querySelectorAll("button, [role='button']");
         for (let i = retryBtns.length - 1; i >= 0; i -= 1) {
           const btn = retryBtns[i];
+          if (!state.debug && state.errRolledBtns.has(btn)) continue;
           const txt = (btn.textContent || "").trim();
           if (!/^(retry|try again|重试)$/i.test(txt)) continue;
           const card = btn.closest('[role="alert"], [data-testid*="error" i], div');
           if (!card || card.querySelector(".ag-ir-err-note")) continue;
-          if (!canTrigger("err_whisper", 0.45)) return;
+          if (!state.debug) state.errRolledBtns.add(btn);
+          if (!canTrigger("err_whisper", 0.65)) return;
           const phrase = pickLine(state.lang, "errWhisper");
           if (!phrase) return;
           const note = document.createElement("span");
@@ -887,6 +1201,7 @@ function buildReconcilerBootstrapScript(options = {}) {
       const clearAllTransients = () => {
         clearPhOverlay();
         clearThinkPending();
+        clearThinkFlash();
         clearGhostType();
         clearPageEcho();
         clearModelHint();
@@ -895,6 +1210,8 @@ function buildReconcilerBootstrapScript(options = {}) {
         clearDelTremble();
         deactivateFocusedIdle();
         clearTopMark();
+        state.modelMenuActiveUntil = 0;
+        state.modelTriggerText = "";
         document.querySelectorAll(".ag-ir-err-note").forEach((n) => n.remove());
         for (const id of Array.from(state.activeTimers)) {
           clearTimeout(id);
@@ -921,7 +1238,9 @@ function buildReconcilerBootstrapScript(options = {}) {
         }
         if (ev.key === "Escape") {
           clearModelHint();
+          clearDelTremble();
           state.modelMenuActiveUntil = 0;
+          state.modelTriggerText = "";
         }
         const t = ev.target;
         if (t && t.closest && t.closest('[data-testid="agent-input-box"]')) {
@@ -945,8 +1264,8 @@ function buildReconcilerBootstrapScript(options = {}) {
           return;
         }
         // 仅在一次性清空较长草稿且非回车提交时触发
-        const minLen = state.debug ? 5 : 12;
-        if (prevLen >= minLen && Date.now() - state.lastEnterAt > 350 && canTrigger("ph_clear", 0.35)) {
+        const minLen = state.debug ? 5 : 8;
+        if (prevLen >= minLen && Date.now() - state.lastEnterAt > 350 && canTrigger("ph_clear", 0.45)) {
           const phrase = pickLine(state.lang, "phClear");
           if (phrase && showPhOverlay(phrase, true, 1500)) {
             commitTrigger("ph_clear");
@@ -959,11 +1278,12 @@ function buildReconcilerBootstrapScript(options = {}) {
         scheduleIdleTimer(false);
         clearGhostType();
         clearDelTremble();
+        clearModelHint();
         const btn = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a') : null;
         if (!btn) {
-          if (Date.now() < state.modelMenuActiveUntil) {
-            clearModelHint();
+          if (state.modelMenuActiveUntil > 0) {
             state.modelMenuActiveUntil = 0;
+            state.modelTriggerText = "";
           }
           return;
         }
@@ -972,16 +1292,21 @@ function buildReconcilerBootstrapScript(options = {}) {
 
         if (tid === "model-selector-trigger" || /^select model/i.test(btn.getAttribute("aria-label") || "")) {
           state.modelMenuActiveUntil = Date.now() + 15000;
+          state.modelTriggerText = (btn.textContent || "").trim();
           state.modelHintShownForOpen = false;
           clearModelHint();
           return;
+        }
+        if (state.modelMenuActiveUntil > 0) {
+          state.modelMenuActiveUntil = 0;
+          state.modelTriggerText = "";
         }
 
         if (
           (/\\bstop\\b|stop generating|停止生成|^停止$/i.test(label) || /stop/i.test(tid)) &&
           btn.closest('[data-testid="agent-input-box"], [data-testid="conversation-view"]')
         ) {
-          if (canTrigger("stop_tail", 0.40)) {
+          if (canTrigger("stop_tail", 0.50)) {
             trackTimeout(runStopTail, 130);
           }
           return;
@@ -1015,39 +1340,35 @@ function buildReconcilerBootstrapScript(options = {}) {
         if (!state.enabled) return;
         const target = ev.target;
         if (!target || !target.closest) return;
+        const rel = ev.relatedTarget;
 
-        if (Date.now() < state.modelMenuActiveUntil && !state.modelHintShownForOpen) {
+        if (state.modelMenuActiveUntil > 0 && !state.modelHintShownForOpen && Date.now() < state.modelMenuActiveUntil) {
           const item = target.closest('[role="menuitem"], [role="option"], [data-radix-collection-item]');
-          if (item) {
+          if (item && state.modelItem !== item && !(rel instanceof Node && item.contains(rel))) {
             const itemTxt = (item.textContent || "").trim();
-            const trigger = document.querySelector('[data-testid="model-selector-trigger"]');
-            const curTxt = trigger ? (trigger.textContent || "").trim() : "";
-            if (itemTxt && curTxt && !itemTxt.includes(curTxt.slice(0, 12)) && /(gemini|claude|gpt|opus|sonnet|neon|hydrogen)/i.test(itemTxt)) {
-              const menuRoot = item.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
-              if (menuRoot && canTrigger("model_hover", 0.35)) {
-                const usageEl = Array.from(menuRoot.querySelectorAll("a, button, div, span")).find((n) =>
-                  /view usage|查看用量|用量/i.test((n.textContent || "").trim())
-                );
-                const host = (usageEl && usageEl.parentElement) || menuRoot;
-                const phrase = pickLine(state.lang, "modelHover");
-                if (phrase && host) {
-                  clearModelHint();
-                  const hint = document.createElement("span");
-                  hint.className = "ag-ir-model-hint";
-                  hint.setAttribute("aria-hidden", "true");
-                  hint.textContent = phrase;
-                  host.appendChild(hint);
-                  state.modelHintEl = hint;
-                  state.modelHintShownForOpen = true;
-                  commitTrigger("model_hover");
-                }
+            let curTxt = state.modelTriggerText;
+            if (!curTxt) {
+              const trigger =
+                document.querySelector('[data-testid="model-selector-trigger"]') ||
+                document.querySelector('button[aria-label^="Select model"]');
+              curTxt = trigger ? (trigger.textContent || "").trim() : "";
+              state.modelTriggerText = curTxt;
+            }
+            if (itemTxt && curTxt && !itemTxt.includes(curTxt.slice(0, 12)) && MODEL_NAME_RE.test(itemTxt)) {
+              if (canTrigger("model_hover", 0.50) && runModelNameGlitch(item, true)) {
+                state.modelHintShownForOpen = true;
+                return;
               }
             }
           }
         }
 
+        if (!state.ghostHoverTarget && isCoolingDown("ghost_type", 1000) && isCoolingDown("del_tremble", 0)) {
+          return;
+        }
         const btn = target.closest('button, [role="button"], [role="menuitem"], a');
         if (!btn) return;
+        if (rel instanceof Node && btn.contains(rel)) return;
         const label = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "") + " " + (btn.textContent || "")).trim();
         const tid = btn.getAttribute("data-testid") || "";
 
@@ -1060,17 +1381,17 @@ function buildReconcilerBootstrapScript(options = {}) {
           state.ghostHoverTarget = btn;
           state.ghostHoverTimer = trackTimeout(() => {
             state.ghostHoverTimer = 0;
-            if (state.ghostHoverTarget === btn && canTrigger("ghost_type", 0.30)) {
+            if (state.ghostHoverTarget === btn && canTrigger("ghost_type", 0.45)) {
               runGhostType();
             }
-          }, state.debug ? 450 : 1200);
+          }, state.debug ? 450 : 850);
           return;
         }
 
         const isDeleteBtn =
           (/^(delete|delete conversation|删除|删除对话)$/i.test(label) || /delete/i.test(tid)) &&
           Boolean(btn.closest('aside, nav, [role="navigation"], [role="menu"], [data-radix-popper-content-wrapper]'));
-        if (isDeleteBtn && state.delTarget !== btn && canTrigger("del_tremble", 0.35)) {
+        if (isDeleteBtn && state.delTarget !== btn && canTrigger("del_tremble", 0.55)) {
           const phrase = pickLine(state.lang, "delTremble");
           if (phrase) {
             clearDelTremble();
@@ -1101,6 +1422,11 @@ function buildReconcilerBootstrapScript(options = {}) {
             clearDelTremble();
           }
         }
+        if (state.modelItem && ev.target && state.modelItem.contains(ev.target)) {
+          if (!ev.relatedTarget || !state.modelItem.contains(ev.relatedTarget)) {
+            clearModelHint();
+          }
+        }
       };
 
       const onMouseMove = () => {
@@ -1109,6 +1435,11 @@ function buildReconcilerBootstrapScript(options = {}) {
 
       const onWindowBlur = () => {
         deactivateFocusedIdle();
+        clearGhostType();
+        clearDelTremble();
+        clearModelHint();
+        state.modelMenuActiveUntil = 0;
+        state.modelTriggerText = "";
         clearTrackedTimeout(state.idleTimer);
         state.idleTimer = 0;
       };
@@ -1129,7 +1460,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           clearTopMark();
           return;
         }
-        const minTurns = state.debug ? 2 : 10;
+        const minTurns = state.debug ? 2 : 6;
         if (
           scroller.scrollTop <= 2 &&
           state.lastTurnsCount >= minTurns &&
@@ -1137,7 +1468,7 @@ function buildReconcilerBootstrapScript(options = {}) {
           state.lastConvKey !== "__empty__" &&
           !state.topMarkEl &&
           state.topMarkShownConv !== state.lastConvKey &&
-          canTrigger("scroll_top", 0.50)
+          canTrigger("scroll_top", 0.60)
         ) {
           const phrase = pickLine(state.lang, "scrollTop");
           const firstTurn = scroller.querySelector('.geminichat-avatar-turn, [role="article"]');
@@ -1235,23 +1566,36 @@ function buildReconcilerBootstrapScript(options = {}) {
             clearPhOverlay();
             clearGhostType();
             clearThinkPending();
+            clearThinkFlash();
+            clearModelHint();
+            clearDelTremble();
             clearTopMark();
             clearStopTail();
+            state.modelMenuActiveUntil = 0;
+            state.modelTriggerText = "";
             state.lastConvKey = convKey;
-            const minPrevTurns = state.debug ? 2 : 6;
+            const minPrevTurns = state.debug ? 2 : 4;
             if (
               prevKey &&
               prevKey !== "__empty__" &&
               prevTurns >= minPrevTurns &&
               convKey === "__empty__" &&
-              canTrigger("page_echo", 0.45)
+              canTrigger("page_echo", 0.55)
             ) {
               runPageEcho(conv);
             }
           }
           state.lastTurnsCount = Number(turnsCount || 0);
 
-          const activeThink = findActiveThinkingNode(conv);
+          let activeThink = null;
+          if (state.thinkTarget && isActiveThinkingEl(state.thinkTarget)) {
+            activeThink = state.thinkTarget;
+          } else {
+            if (state.thinkTarget) clearThinkPending();
+            if (!isCoolingDown("think_glitch", 5000)) {
+              activeThink = findActiveThinkingNode(conv);
+            }
+          }
           if (activeThink) {
             if (activeThink !== state.thinkTarget && !state.thinkFiredForNode.has(activeThink)) {
               clearThinkPending();
@@ -1267,8 +1611,6 @@ function buildReconcilerBootstrapScript(options = {}) {
                 }
               }, waitMs);
             }
-          } else if (state.thinkTarget) {
-            clearThinkPending();
           }
 
           scanErrorCards(conv);
@@ -1286,6 +1628,11 @@ function buildReconcilerBootstrapScript(options = {}) {
             const t = findActiveThinkingNode(conv);
             return t ? flashThinkingNode(t) : false;
           }
+          if (id === "model_hover") {
+            const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [data-radix-collection-item]'));
+            const candidate = items.find((el) => MODEL_NAME_RE.test((el.textContent || "").trim()));
+            return candidate ? runModelNameGlitch(candidate, false) : false;
+          }
           return false;
         },
         clear: clearAllTransients,
@@ -1299,6 +1646,8 @@ module.exports = {
   buildDevtoolsBannerScript,
   decodeLocaleBundle,
   getEncodedPools,
+  COOLDOWN_POOLS,
+  ITEM_POOL_MAP,
   DEFAULT_GLOBAL_COOLDOWN_MIN_MS,
   DEFAULT_GLOBAL_COOLDOWN_MAX_MS,
   DEFAULT_ITEM_COOLDOWN_MS,
