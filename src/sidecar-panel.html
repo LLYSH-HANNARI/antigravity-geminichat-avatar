@@ -509,7 +509,7 @@
     <div class="header">
       <div class="header-title" data-i18n="headerTitle">对话头像设置</div>
       <div class="header-meta">
-        <span id="versionLabel">v2.1.2</span>
+        <span id="versionLabel"></span>
         <span id="devBadge" class="badge" style="display:none;">DEV</span>
       </div>
     </div>
@@ -643,7 +643,7 @@
         </div>
         <div class="row">
           <div class="row-info">
-            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">v2.1.2</span></div>
+            <div class="row-title"><span data-i18n="curVersionPrefix">当前版本：</span><span id="updateCurVer">--</span></div>
             <div class="row-desc" id="updateLastCheck">上次检查：尚未检查</div>
           </div>
           <button class="btn btn-sm" id="checkUpdateBtn">检查更新</button>
@@ -720,7 +720,18 @@
   <script>
     (function () {
       const token = new URLSearchParams(window.location.search).get("token") || "";
+      let lastStateEtag = "";
+      let lastStateRawText = "";
+      let lastCheckTimeText = "";
+      function invalidateStatePollCache() {
+        lastStateEtag = "";
+        lastStateRawText = "";
+      }
+
       async function apiFetch(url, options) {
+        if (options && options.method && String(options.method).toUpperCase() !== "GET") {
+          invalidateStatePollCache();
+        }
         if (window.sidecar && typeof window.sidecar.fetch === "function") {
           return window.sidecar.fetch(url, options);
         }
@@ -1001,8 +1012,8 @@
         modelSettings: {},
       };
       let updateState = {
-        version: "2.1.2",
-        runningVersion: "2.1.2",
+        version: "",
+        runningVersion: "",
         autoUpdate: true,
         checkIntervalHours: 12,
         mirrorPrefix: "",
@@ -1047,7 +1058,8 @@
       function hasActionablePendingUpdate(st) {
         if (!st || typeof st !== "object" || !st.pendingUpdateVersion) return false;
         if (st.pendingLoaderUpgrade) return true;
-        const curVer = st.runningVersion || st.version || "2.1.2";
+        const curVer = st.runningVersion || st.version || "";
+        if (!curVer) return false;
         return isNewerVersion(st.pendingUpdateVersion, curVer);
       }
 
@@ -1059,7 +1071,15 @@
         const raw = String(modelName || "").trim();
         if (!raw) return "Gemini";
         const words = raw.split(/\s+/).filter(Boolean);
-        const thinking = new Set(["low", "medium", "high", "xhigh", "minimal", "max", "default", "none"]);
+        const thinking = new Set(["low", "medium", "high", "xhigh", "extra", "minimal", "max", "default", "none"]);
+        const noV4 = { neon: "Neon", hydrogen: "Hydrogen", carbon: "Carbon", helium: "Helium" };
+        if (words.length >= 2 && words[0].toLowerCase() === "orchestrator") {
+          if (words.length === 2) {
+            const inner = words[1].replace(/^[(\[,]+|[)\],]+$/g, "").toLowerCase();
+            if (noV4[inner]) return "Gemini " + noV4[inner];
+          }
+          words.shift();
+        }
         while (words.length > 1) {
           const clean = words[words.length - 1].replace(/^[(\[,]+|[)\],]+$/g, "").toLowerCase();
           if (thinking.has(clean)) {
@@ -1067,6 +1087,12 @@
           } else {
             break;
           }
+        }
+        if (words.length === 3 && words[0].toLowerCase() === "gemini" && words[1] === "4" && noV4[words[2].toLowerCase()]) {
+          return "Gemini " + noV4[words[2].toLowerCase()];
+        }
+        if (words.length === 2 && words[0].toLowerCase() === "gemini" && noV4[words[1].toLowerCase()]) {
+          return "Gemini " + noV4[words[1].toLowerCase()];
         }
         return words.join(" ") || "Gemini";
       }
@@ -1273,9 +1299,10 @@
       function renderAll() {
         document.documentElement.setAttribute("data-theme", hostIsDark ? "dark" : "light");
 
-        const ver = updateState.version || "2.1.2";
-        document.getElementById("versionLabel").textContent = "v" + ver;
-        document.getElementById("updateCurVer").textContent = "v" + ver;
+        const ver = updateState.runningVersion || updateState.version || "";
+        const verText = ver ? "v" + ver : "--";
+        document.getElementById("versionLabel").textContent = ver ? "v" + ver : "";
+        document.getElementById("updateCurVer").textContent = verText;
         document.getElementById("devBadge").style.display = updateState.isDevMode ? "inline-block" : "none";
 
         const isOn = config.enabled !== false;
@@ -1350,14 +1377,19 @@
         if (actionablePending) {
           document.getElementById("updateBannerTitle").textContent = t("newVerReady", { ver: updateState.pendingUpdateVersion });
           document.getElementById("updateBannerNotes").textContent = updateState.pendingUpdateNotes || t("defaultUpdateNotes");
-        } else if (updateState.pendingUpdateVersion && !clearedStalePendingOnce) {
+        } else if (
+          updateState.pendingUpdateVersion &&
+          (updateState.runningVersion || updateState.version) &&
+          !clearedStalePendingOnce
+        ) {
           clearedStalePendingOnce = true;
           void apiFetch("/api/update/config", {
             method: "POST",
             body: JSON.stringify({ clearPendingUpdate: true }),
           }).catch(() => {});
         }
-        document.getElementById("updateLastCheck").textContent = t("lastCheckPrefix") + formatCheckTime(updateState.lastCheckAt);
+        lastCheckTimeText = t("lastCheckPrefix") + formatCheckTime(updateState.lastCheckAt);
+        document.getElementById("updateLastCheck").textContent = lastCheckTimeText;
 
         const checkBtn = document.getElementById("checkUpdateBtn");
         checkBtn.disabled = isCheckingUpdate;
@@ -1410,12 +1442,36 @@
         }
       }
 
+      function refreshLastCheckTimeOnly() {
+        const nextText = t("lastCheckPrefix") + formatCheckTime(updateState.lastCheckAt);
+        if (nextText !== lastCheckTimeText) {
+          lastCheckTimeText = nextText;
+          const el = document.getElementById("updateLastCheck");
+          if (el) el.textContent = nextText;
+        }
+      }
+
       async function fetchState() {
         try {
-          const res = await apiFetch("/api/state");
+          const reqOpts = lastStateEtag ? { headers: { "If-None-Match": lastStateEtag } } : undefined;
+          const res = await apiFetch("/api/state", reqOpts);
+          // Fetch API 对 304 的 res.ok 为 false，必须先判 304 再判 !res.ok
+          if (res.status === 304) {
+            refreshLastCheckTimeOnly();
+            return;
+          }
           if (!res.ok) return;
-          const data = await res.json();
+          const rawText = await res.text();
+          const nextEtag = (res.headers && typeof res.headers.get === "function" && res.headers.get("ETag")) || "";
+          if (nextEtag) lastStateEtag = nextEtag;
+          // 本地原文兜底比对：即使宿主 preload.js 剥离 If-None-Match 也能跳过无意义的 renderAll()
+          if (rawText && rawText === lastStateRawText) {
+            refreshLastCheckTimeOnly();
+            return;
+          }
+          const data = JSON.parse(rawText);
           if (data && data.ok) {
+            lastStateRawText = rawText;
             if (data.systemLang === "zh" || data.systemLang === "en") {
               if (currentLang !== data.systemLang) {
                 currentLang = data.systemLang;
@@ -1434,6 +1490,7 @@
       }
 
       async function pushConfig(partial) {
+        invalidateStatePollCache();
         Object.assign(config, partial);
         renderAll();
         try {
@@ -1448,7 +1505,9 @@
               renderAll();
             }
           }
-        } catch (_) {}
+        } catch (_) {
+          invalidateStatePollCache();
+        }
       }
 
       function triggerFilePicker(targetModel) {

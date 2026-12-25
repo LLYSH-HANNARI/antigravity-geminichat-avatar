@@ -1,9 +1,10 @@
-use crate::asar::AsarArchive;
+use crate::asar::{AsarArchive, AsarReader};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 
 pub const LOADER_VERSION: u32 = 2;
@@ -41,6 +42,23 @@ pub fn sha256_bytes(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 
+/// 64KB 固定缓冲流式计算文件 SHA256，避免整包读入上百 MB app.asar
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path).with_context(|| format!("读取 {} 失败", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("流式读取 {} 失败", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// 在 dist/main.js 末尾幂等挂载或精确移除本插件 hook，绝不触碰其他插件代码
 pub fn transform_main_js(main_js: &str, attach: bool) -> String {
     let mut stripped = main_js.to_string();
@@ -68,8 +86,7 @@ pub fn transform_main_js(main_js: &str, attach: bool) -> String {
     }
 }
 
-/// 检查指定 app.asar 的注入与共存状态
-pub fn inspect_asar(asar_path: &Path) -> Result<AsarInspection> {
+fn inspect_asar_with_hash(asar_path: &Path, compute_sha256: bool) -> Result<AsarInspection> {
     if !asar_path.exists() {
         return Ok(AsarInspection {
             exists: false,
@@ -81,11 +98,14 @@ pub fn inspect_asar(asar_path: &Path) -> Result<AsarInspection> {
             has_effort_slider: false,
         });
     }
-    let raw = fs::read(asar_path).with_context(|| format!("读取 {} 失败", asar_path.display()))?;
-    let sha256 = Some(sha256_bytes(&raw));
-    let archive = AsarArchive::parse(&raw)?;
+    let mut reader = AsarReader::open(asar_path)?;
+    let sha256 = if compute_sha256 {
+        Some(sha256_file(asar_path)?)
+    } else {
+        None
+    };
 
-    let app_version = archive
+    let app_version = reader
         .read_file("package.json")?
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| {
@@ -94,16 +114,18 @@ pub fn inspect_asar(asar_path: &Path) -> Result<AsarInspection> {
                 .map(|s| s.to_string())
         });
 
-    let main_js = archive.read_file("dist/main.js")?.unwrap_or_default();
+    let main_js = reader.read_file("dist/main.js")?.unwrap_or_default();
     let main_str = String::from_utf8_lossy(&main_js);
     let has_main_hook = main_str.contains(HOOK_START) && main_str.contains(HOOK_END);
     let has_effort_slider = main_str.contains("__AG_CODEX_EFFORT_SLIDER_MAIN_START__");
 
-    let overlay = archive.read_file("dist/loadingOverlay.js")?.unwrap_or_default();
+    let overlay = reader
+        .read_file("dist/loadingOverlay.js")?
+        .unwrap_or_default();
     let has_shittim_chest =
         String::from_utf8_lossy(&overlay).contains("__AG_SHITTIM_CHEST_LOADER_START__");
 
-    let avatar_shim = archive
+    let avatar_shim = reader
         .read_file("dist/geminiChatAvatar.js")?
         .unwrap_or_default();
     let avatar_str = String::from_utf8_lossy(&avatar_shim);
@@ -127,6 +149,16 @@ pub fn inspect_asar(asar_path: &Path) -> Result<AsarInspection> {
         has_shittim_chest,
         has_effort_slider,
     })
+}
+
+/// 检查指定 app.asar 的注入与共存状态（含流式 SHA256，供 status 等需要完整摘要的命令使用）
+pub fn inspect_asar(asar_path: &Path) -> Result<AsarInspection> {
+    inspect_asar_with_hash(asar_path, true)
+}
+
+/// 快速检查指定 app.asar 的注入与共存状态（仅读头部与目标小文件，不计算整包 SHA256）
+pub fn inspect_asar_fast(asar_path: &Path) -> Result<AsarInspection> {
+    inspect_asar_with_hash(asar_path, false)
 }
 
 /// 对 ASAR 字节流执行就地增量注入（供单元测试与磁盘写入共用）
@@ -300,5 +332,20 @@ mod tests {
             u_arc.read_file("dist/loadingOverlay.js").unwrap().unwrap(),
             SAMPLE_SHITTIM_OVERLAY
         );
+
+        // 4. 校验 inspect_asar 与 inspect_asar_fast 字段全等且流式哈希与内存哈希一致
+        let tmp = std::env::temp_dir().join(format!("geminichat_inspect_{}.asar", std::process::id()));
+        fs::write(&tmp, &patched1).unwrap();
+        let full = inspect_asar(&tmp).unwrap();
+        let fast = inspect_asar_fast(&tmp).unwrap();
+        assert_eq!(full.exists, fast.exists);
+        assert_eq!(full.patched, fast.patched);
+        assert_eq!(full.loader_version, fast.loader_version);
+        assert_eq!(full.app_version, fast.app_version);
+        assert_eq!(full.has_shittim_chest, fast.has_shittim_chest);
+        assert_eq!(full.has_effort_slider, fast.has_effort_slider);
+        assert_eq!(full.sha256.as_deref(), Some(sha256_bytes(&patched1).as_str()));
+        assert!(fast.sha256.is_none());
+        let _ = fs::remove_file(&tmp);
     }
 }

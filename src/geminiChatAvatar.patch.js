@@ -185,10 +185,18 @@ const avatarUrlCache = new Map();
 let lastBroadcastFingerprint = "";
 let configWatcherStarted = false;
 
-/** 缓存已解析的历史会话数据库信息：dbPath -> { mtimeMs, size, walMtimeMs, walSize, birthtimeMs, modelName, orderedModels } */
+/** 缓存已解析的历史会话数据库信息：dbPath -> { dbMtimeMs, mtimeMs, size, walMtimeMs, walSize, birthtimeMs, modelName, orderedModels } */
 const convDbInfoCache = new Map();
 /** 缓存会话特征文本 -> 会话文件名，避免重复全量扫描 */
 const snippetToFileCache = new Map();
+/** 缓存最近一次未命中 snippet 对应的目录指纹，避免目录无写入时每 2.5s 重复全扫 30 个文件 */
+const snippetMissCache = new Map();
+/** 同一会话并发异步查询去重表 */
+const inFlightConvQueries = new Map();
+/** Protobuf field 28 前缀常量（供 C++ 底层 Buffer.indexOf 加速扫描） */
+const PROTO_FIELD_28_PREFIX = Buffer.from([0xe2, 0x01]);
+/** session-names.json 内存缓存：{ filePath, mtimeMs, size, store, legacySet } */
+let sessionStoreCache = null;
 
 /** 思考等级后缀词（大小写不敏感，仅在末尾作为独立词剥离） */
 const THINKING_LEVEL_TOKENS = new Set([
@@ -196,11 +204,33 @@ const THINKING_LEVEL_TOKENS = new Set([
   "medium",
   "high",
   "xhigh",
+  "extra",
   "minimal",
   "max",
   "default",
   "none",
 ]);
+
+/** Gemini 新版 UI 已去除 4 版本号的现役代号映射（规范化时统一去 4） */
+const GEMINI_NO_V4_CODENAMES = {
+  neon: "Neon",
+  hydrogen: "Hydrogen",
+  carbon: "Carbon",
+  helium: "Helium",
+};
+
+/**
+ * 将显示模型标签中的旧版 Gemini 4 Neon/Hydrogen/Carbon/Helium 统一去 4，与新版 UI 保持一致
+ * @param {string} label
+ */
+function normalizeDisplayModelLabel(label) {
+  const raw = String(label || "").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  return raw.replace(/\bGemini\s+4\s+(Neon|Hydrogen|Carbon|Helium)\b/gi, (_m, code) => {
+    const canon = GEMINI_NO_V4_CODENAMES[String(code).toLowerCase()] || code;
+    return `Gemini ${canon}`;
+  });
+}
 
 /**
  * 接收 loader-shim 注入的运行时目录上下文
@@ -302,6 +332,16 @@ function formatModelDisplayName(rawId) {
     tokens.pop();
   }
 
+  // 与新版 Antigravity UI 保持一致：对 Neon/Hydrogen/Carbon/Helium 统一去除旧版 4 版本号
+  if (
+    tokens.length >= 3 &&
+    tokens[0].toLowerCase() === "gemini" &&
+    tokens[1] === "4" &&
+    GEMINI_NO_V4_CODENAMES[tokens[2].toLowerCase()]
+  ) {
+    tokens.splice(1, 1);
+  }
+
   const out = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
@@ -330,8 +370,11 @@ function formatModelDisplayName(rawId) {
 }
 
 /**
- * 将完整模型显示名或原始 ID 规范化为基础模型名（剥离末尾 Low/Medium/High/XHigh 等思考等级，兼容括号写法如 (High)）
- * 例："Gemini 4 Neon (XHigh)" -> "Gemini 4 Neon"；"claude-opus-5-5-high" -> "Claude Opus 5.5"
+ * 将完整模型显示名或原始 ID 规范化为基础模型名：
+ * 1. 兼容 Orchestrator (Neon/Carbon/Hydrogen/Helium) 与 Orchestrator Gemini ... 归一到底层模型；
+ * 2. 剥离末尾 Low/Medium/High/XHigh/Extra 等思考等级（兼容括号写法如 (High)/(Extra High)）；
+ * 3. 对 Gemini 4 Neon/Hydrogen/Carbon/Helium 统一去 4，对齐新版 Antigravity UI 命名。
+ * 例："Gemini 4 Neon (XHigh)" -> "Gemini Neon"；"Orchestrator (Neon)" -> "Gemini Neon"
  * @param {string} modelNameOrId
  */
 function normalizeBaseModelName(modelNameOrId) {
@@ -340,6 +383,17 @@ function normalizeBaseModelName(modelNameOrId) {
   const formatted =
     raw.includes("-") && !raw.includes(" ") ? formatModelDisplayName(raw) : raw;
   const words = formatted.split(/\s+/).filter(Boolean);
+
+  if (words.length >= 2 && words[0].toLowerCase() === "orchestrator") {
+    if (words.length === 2) {
+      const inner = words[1].replace(/^[(\[,]+|[)\],]+$/g, "").toLowerCase();
+      if (GEMINI_NO_V4_CODENAMES[inner]) {
+        return `Gemini ${GEMINI_NO_V4_CODENAMES[inner]}`;
+      }
+    }
+    words.shift();
+  }
+
   while (words.length > 1) {
     const cleanLast = words[words.length - 1].replace(/^[(\[,]+|[)\],]+$/g, "").toLowerCase();
     if (THINKING_LEVEL_TOKENS.has(cleanLast)) {
@@ -348,6 +402,23 @@ function normalizeBaseModelName(modelNameOrId) {
       break;
     }
   }
+
+  if (
+    words.length === 3 &&
+    words[0].toLowerCase() === "gemini" &&
+    words[1] === "4" &&
+    GEMINI_NO_V4_CODENAMES[words[2].toLowerCase()]
+  ) {
+    return `Gemini ${GEMINI_NO_V4_CODENAMES[words[2].toLowerCase()]}`;
+  }
+  if (
+    words.length === 2 &&
+    words[0].toLowerCase() === "gemini" &&
+    GEMINI_NO_V4_CODENAMES[words[1].toLowerCase()]
+  ) {
+    return `Gemini ${GEMINI_NO_V4_CODENAMES[words[1].toLowerCase()]}`;
+  }
+
   return words.join(" ") || "Gemini";
 }
 
@@ -546,22 +617,32 @@ function normalizeConfig(raw) {
   }
 
   if (incoming.modelSettings && typeof incoming.modelSettings === "object" && !Array.isArray(incoming.modelSettings)) {
+    // 先迁移旧别名键（如 "Gemini 4 Neon"），再覆盖规范键（如 "Gemini Neon"），无损保留独有字段
+    const legacyPairs = [];
+    const canonicalPairs = [];
     for (const [k, v] of Object.entries(incoming.modelSettings)) {
       if (!v || typeof v !== "object" || v.manual === true) continue;
       const baseKey = normalizeBaseModelName(k);
       if (!baseKey || isDeprecatedBaseModel(k) || isDeprecatedBaseModel(baseKey)) continue;
-      const entry = {};
+      if (k === baseKey) {
+        canonicalPairs.push([baseKey, v]);
+      } else {
+        legacyPairs.push([baseKey, v]);
+      }
+    }
+    for (const [baseKey, v] of legacyPairs.concat(canonicalPairs)) {
+      const target = cfg.modelSettings[baseKey] || {};
       if (typeof v.speakerName === "string" && v.speakerName.trim()) {
-        entry.speakerName = v.speakerName.trim().slice(0, 32);
+        target.speakerName = v.speakerName.trim().slice(0, 32);
       }
       if (typeof v.avatarFile === "string" && v.avatarFile.trim()) {
         const safeFile = path.basename(v.avatarFile.trim());
         if (safeFile && safeFile !== "." && safeFile !== "..") {
-          entry.avatarFile = safeFile;
+          target.avatarFile = safeFile;
         }
       }
-      if (entry.speakerName || entry.avatarFile) {
-        cfg.modelSettings[baseKey] = entry;
+      if (target.speakerName || target.avatarFile) {
+        cfg.modelSettings[baseKey] = target;
       }
     }
   }
@@ -745,18 +826,28 @@ function resolveBuiltinAvatarUrls(activePaths) {
  */
 function resolveAvatarUrlForModel(curCfg, baseModel) {
   if (!curCfg || typeof curCfg !== "object") return "";
+  const canonKey = baseModel ? normalizeBaseModelName(baseModel) : "";
   if (
     curCfg.perModelEnabled &&
     curCfg.modelAvatarUrls &&
-    baseModel &&
-    curCfg.modelAvatarUrls[baseModel]
+    canonKey &&
+    curCfg.modelAvatarUrls[canonKey]
   ) {
-    return curCfg.modelAvatarUrls[baseModel];
+    return curCfg.modelAvatarUrls[canonKey];
   }
-  if (isClaudeModelName(baseModel) && curCfg.claudeDefaultAvatarUrl) {
+  if (isClaudeModelName(canonKey || baseModel) && curCfg.claudeDefaultAvatarUrl) {
     return curCfg.claudeDefaultAvatarUrl;
   }
   return curCfg.defaultAvatarUrl || "";
+}
+
+function avatarFileVersionSig(filePath) {
+  if (!filePath) return "";
+  const cached = avatarUrlCache.get(filePath);
+  if (cached) {
+    return `${filePath}@${cached.mtimeMs}:${cached.size}`;
+  }
+  return filePath;
 }
 
 /**
@@ -766,10 +857,14 @@ function resolveAvatarUrlForModel(curCfg, baseModel) {
 function resolveAllAvatarUrls(cfg) {
   const activePaths = new Set();
   const avatarsDir = getAvatarsDir();
+  const assetsDir = resolveAssetsDir();
+  const builtinGeminiPath = assetsDir ? path.join(assetsDir, GEMINI_DEFAULT_AVATAR_FILE) : "";
+  const builtinClaudePath = assetsDir ? path.join(assetsDir, CLAUDE_DEFAULT_AVATAR_FILE) : "";
   const builtin = resolveBuiltinAvatarUrls(activePaths);
 
   let defaultAvatarUrl = "";
   let hasCustomDefaultAvatar = false;
+  let effectiveDefaultPath = builtinGeminiPath;
   if (cfg.defaultAvatarFile) {
     const customDefaultPath = path.join(avatarsDir, cfg.defaultAvatarFile);
     activePaths.add(customDefaultPath);
@@ -777,6 +872,7 @@ function resolveAllAvatarUrls(cfg) {
     if (customUrl) {
       defaultAvatarUrl = customUrl;
       hasCustomDefaultAvatar = true;
+      effectiveDefaultPath = customDefaultPath;
     }
   }
   if (!defaultAvatarUrl) {
@@ -785,6 +881,7 @@ function resolveAllAvatarUrls(cfg) {
 
   let claudeDefaultAvatarUrl = "";
   let hasCustomClaudeDefaultAvatar = false;
+  let effectiveClaudePath = builtinClaudePath || builtinGeminiPath;
   if (cfg.claudeDefaultAvatarFile) {
     const customClaudePath = path.join(avatarsDir, cfg.claudeDefaultAvatarFile);
     activePaths.add(customClaudePath);
@@ -792,6 +889,7 @@ function resolveAllAvatarUrls(cfg) {
     if (customUrl) {
       claudeDefaultAvatarUrl = customUrl;
       hasCustomClaudeDefaultAvatar = true;
+      effectiveClaudePath = customClaudePath;
     }
   }
   if (!claudeDefaultAvatarUrl) {
@@ -799,6 +897,7 @@ function resolveAllAvatarUrls(cfg) {
   }
 
   const modelAvatarUrls = {};
+  const effectiveModelPaths = {};
   if (cfg.perModelEnabled && cfg.modelSettings) {
     for (const [baseModel, entry] of Object.entries(cfg.modelSettings)) {
       if (entry && entry.avatarFile) {
@@ -807,18 +906,30 @@ function resolveAllAvatarUrls(cfg) {
         const customUrl = readImageAsDataUrl(modelPath);
         if (customUrl) {
           modelAvatarUrls[baseModel] = customUrl;
+          effectiveModelPaths[baseModel] = modelPath;
         }
       }
     }
   }
 
   pruneAvatarUrlCache(activePaths);
+  const sortedModelKeys = Object.keys(modelAvatarUrls).sort();
+  const versionKey = JSON.stringify({
+    perModelEnabled: Boolean(cfg.perModelEnabled),
+    hasCustomDefaultAvatar,
+    hasCustomClaudeDefaultAvatar,
+    def: defaultAvatarUrl ? avatarFileVersionSig(effectiveDefaultPath) : "",
+    claude: claudeDefaultAvatarUrl ? avatarFileVersionSig(effectiveClaudePath) : "",
+    models: sortedModelKeys.map((k) => [k, avatarFileVersionSig(effectiveModelPaths[k])]),
+  });
+
   return {
     defaultAvatarUrl,
     claudeDefaultAvatarUrl,
     hasCustomDefaultAvatar,
     hasCustomClaudeDefaultAvatar,
     modelAvatarUrls,
+    versionKey,
   };
 }
 
@@ -862,21 +973,104 @@ function saveSessionStoreAtomic(store) {
     const tmpPath = `${filePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), "utf8");
     fs.renameSync(tmpPath, filePath);
+    try {
+      const st = fs.statSync(filePath);
+      sessionStoreCache = {
+        filePath,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        store,
+        legacySet: new Set(Array.isArray(store.legacyConvIds) ? store.legacyConvIds : []),
+      };
+    } catch (_) {
+      sessionStoreCache = null;
+    }
   } catch (err) {
+    // 写盘失败时必须清缓存，防止内存滞留未落盘的脏对象
+    sessionStoreCache = null;
     console.warn("[GeminiChatAvatar] Failed to save session-names.json:", err);
   }
 }
 
 /**
- * 读取或首次初始化会话名字固化仓库
+ * 一次性 schema v1 -> v2 迁移：
+ * 1. 将 session-names.json 中的旧版模型键/标签（Gemini 4 Neon/Hydrogen/Carbon、Extra、Orchestrator）归一到新规范名；
+ * 2. 仅针对 legacy=false 且 name 仍为默认回退名（Gemini 或全局默认名）的受影响轮次，
+ *    若当前 perModelEnabled 已配置自定义名称，则一次性补写修复，之后永久严格锁定不覆写。
+ * @param {object} store
+ */
+function migrateSessionStoreV1ToV2(store) {
+  if (!store || Number(store.schemaVersion || 1) >= 2) {
+    return store;
+  }
+  const cfg = loadConfig();
+  const globalName = (cfg.speakerName || "Gemini").trim() || "Gemini";
+  const affectedCanonicalModels = new Set([
+    "Gemini Neon",
+    "Gemini Hydrogen",
+    "Gemini Carbon",
+    "Gemini Helium",
+  ]);
+  const sessions = store.sessions && typeof store.sessions === "object" ? store.sessions : {};
+
+  for (const rec of Object.values(sessions)) {
+    if (!rec || typeof rec !== "object" || !rec.turns || typeof rec.turns !== "object") {
+      continue;
+    }
+    for (const turn of Object.values(rec.turns)) {
+      if (!turn || typeof turn !== "object") continue;
+      const origModel = typeof turn.model === "string" ? turn.model.trim() : "";
+      const origBase = typeof turn.baseModel === "string" ? turn.baseModel.trim() : "";
+      const nextModel = origModel ? normalizeDisplayModelLabel(origModel) : "";
+      const nextBase = normalizeBaseModelName(origModel || origBase);
+
+      if (nextModel && nextModel !== origModel) {
+        turn.model = nextModel;
+      }
+      if (nextBase && nextBase !== origBase) {
+        turn.baseModel = nextBase;
+      }
+
+      const curName = typeof turn.name === "string" ? turn.name.trim() : "";
+      const isFallbackName = !curName || curName === "Gemini" || curName === globalName;
+      const wasAffectedModel = affectedCanonicalModels.has(nextBase) || origBase !== nextBase;
+      if (turn.legacy !== true && isFallbackName && wasAffectedModel && cfg.perModelEnabled) {
+        const modelEntry = cfg.modelSettings && cfg.modelSettings[nextBase];
+        const customName =
+          modelEntry && typeof modelEntry.speakerName === "string"
+            ? modelEntry.speakerName.trim()
+            : "";
+        if (customName && customName !== curName) {
+          turn.name = customName;
+        }
+      }
+    }
+  }
+
+  store.schemaVersion = 2;
+  saveSessionStoreAtomic(store);
+  return store;
+}
+
+/**
+ * 读取或首次初始化会话名字固化仓库（带 (filePath, mtimeMs, size) 内存缓存与 legacySet O(1) 查询）
  */
 function loadSessionStore() {
   const filePath = getSessionNamesFilePath();
-  if (fs.existsSync(filePath)) {
-    try {
+  try {
+    if (fs.existsSync(filePath)) {
+      const st = fs.statSync(filePath);
+      if (
+        sessionStoreCache &&
+        sessionStoreCache.filePath === filePath &&
+        sessionStoreCache.mtimeMs === st.mtimeMs &&
+        sessionStoreCache.size === st.size
+      ) {
+        return sessionStoreCache.store;
+      }
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
       if (parsed && typeof parsed === "object") {
-        return {
+        const store = {
           schemaVersion: Number(parsed.schemaVersion || 1),
           installedAt: Number(parsed.installedAt || Date.now()),
           legacyConvIds: Array.isArray(parsed.legacyConvIds) ? parsed.legacyConvIds : [],
@@ -885,19 +1079,38 @@ function loadSessionStore() {
               ? parsed.sessions
               : {},
         };
+        if (store.schemaVersion < 2) {
+          return migrateSessionStoreV1ToV2(store);
+        }
+        sessionStoreCache = {
+          filePath,
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          store,
+          legacySet: new Set(store.legacyConvIds),
+        };
+        return store;
       }
-    } catch (_) {
-      // Fall through to recreate
     }
+  } catch (_) {
+    sessionStoreCache = null;
   }
   const initial = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     installedAt: Date.now(),
     legacyConvIds: scanExistingConvIds(),
     sessions: {},
   };
   saveSessionStoreAtomic(initial);
   return initial;
+}
+
+function isLegacyConvId(store, convId) {
+  if (!convId) return false;
+  if (sessionStoreCache && sessionStoreCache.store === store && sessionStoreCache.legacySet) {
+    return sessionStoreCache.legacySet.has(convId);
+  }
+  return Array.isArray(store.legacyConvIds) && store.legacyConvIds.includes(convId);
 }
 
 /**
@@ -910,23 +1123,28 @@ function extractModelsFromDbBuffer(buf) {
   }
   const orderedModels = [];
   let lastModelId = "";
-  for (let i = 0; i < buf.length - 6; i += 1) {
-    if (buf[i] === 0xe2 && buf[i + 1] === 0x01) {
-      const len = buf[i + 2];
-      if (len >= 6 && len <= 64 && i + 3 + len + 1 < buf.length) {
-        if (buf[i + 3 + len] === 0xf2 && buf[i + 4 + len] === 0x01) {
-          const candidate = buf.subarray(i + 3, i + 3 + len).toString("ascii");
-          if (/^(gemini|claude|gpt|o\d)[a-z0-9._-]+$/i.test(candidate)) {
-            lastModelId = candidate;
-            const formatted = formatModelDisplayName(candidate);
-            if (formatted && orderedModels[orderedModels.length - 1] !== formatted) {
-              orderedModels.push(formatted);
-            }
-            i += 3 + len;
+  let i = 0;
+  while (i < buf.length - 6) {
+    const hit = buf.indexOf(PROTO_FIELD_28_PREFIX, i);
+    if (hit === -1 || hit >= buf.length - 6) {
+      break;
+    }
+    const len = buf[hit + 2];
+    if (len >= 6 && len <= 64 && hit + 3 + len + 1 < buf.length) {
+      if (buf[hit + 3 + len] === 0xf2 && buf[hit + 4 + len] === 0x01) {
+        const candidate = buf.subarray(hit + 3, hit + 3 + len).toString("ascii");
+        if (/^(gemini|claude|gpt|o\d)[a-z0-9._-]+$/i.test(candidate)) {
+          lastModelId = candidate;
+          const formatted = formatModelDisplayName(candidate);
+          if (formatted && orderedModels[orderedModels.length - 1] !== formatted) {
+            orderedModels.push(formatted);
           }
+          i = hit + 4 + len;
+          continue;
         }
       }
     }
+    i = hit + 1;
   }
   return {
     modelName: lastModelId ? formatModelDisplayName(lastModelId) : "",
@@ -950,7 +1168,7 @@ function setBoundedMap(map, key, val, limit) {
 }
 
 /**
- * 读取指定 .db 及其活跃 SQLite WAL (.db-wal) 文件并带 mtimeMs + size 缓存返回真实模型与时间戳信息
+ * 读取指定 .db 及其活跃 SQLite WAL (.db-wal) 文件并带 (dbMtimeMs, size, walMtimeMs, walSize) 缓存返回真实模型与时间戳信息
  * @param {string} dbPath
  */
 function readDbInfo(dbPath) {
@@ -972,7 +1190,7 @@ function readDbInfo(dbPath) {
     const cached = convDbInfoCache.get(dbPath);
     if (
       cached &&
-      cached.mtimeMs === stat.mtimeMs &&
+      cached.dbMtimeMs === stat.mtimeMs &&
       cached.size === stat.size &&
       cached.walMtimeMs === walMtimeMs &&
       cached.walSize === walSize
@@ -1000,6 +1218,7 @@ function readDbInfo(dbPath) {
     }
 
     const info = {
+      dbMtimeMs: stat.mtimeMs,
       mtimeMs: Math.max(stat.mtimeMs, walMtimeMs),
       size: stat.size,
       walMtimeMs,
@@ -1011,12 +1230,91 @@ function readDbInfo(dbPath) {
     setBoundedMap(convDbInfoCache, dbPath, info, MAX_CONV_DB_CACHE);
     return info;
   } catch (_) {
-    return { mtimeMs: 0, size: 0, walMtimeMs: 0, walSize: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
+    return { dbMtimeMs: 0, mtimeMs: 0, size: 0, walMtimeMs: 0, walSize: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
   }
 }
 
 /**
- * 根据会话 UUID 或首条消息特征文本查询会话上下文（模型记录 + 是否历史会话 + 已固化轮次）
+ * 异步读取 .db 及 .db-wal（支持复用 snippet 扫描阶段已读 Buffer，严格区分 walBuf 是否已预读防止漏扫 WAL）
+ * @param {string} dbPath
+ * @param {{ dbStat?: fs.Stats, dbBuf?: Buffer, walStat?: fs.Stats, walBuf?: Buffer }} [preloaded]
+ */
+async function readDbInfoAsync(dbPath, preloaded) {
+  try {
+    const stat = (preloaded && preloaded.dbStat) || (await fs.promises.stat(dbPath));
+    const walPath = `${dbPath}-wal`;
+    let walMtimeMs = 0;
+    let walSize = 0;
+    let walStat = preloaded && preloaded.walStat ? preloaded.walStat : null;
+    if (!walStat) {
+      try {
+        const ws = await fs.promises.stat(walPath);
+        if (ws.isFile()) {
+          walStat = ws;
+        }
+      } catch (_) {}
+    }
+    if (walStat && walStat.isFile()) {
+      walMtimeMs = walStat.mtimeMs;
+      walSize = walStat.size;
+    }
+
+    const cached = convDbInfoCache.get(dbPath);
+    if (
+      cached &&
+      cached.dbMtimeMs === stat.mtimeMs &&
+      cached.size === stat.size &&
+      cached.walMtimeMs === walMtimeMs &&
+      cached.walSize === walSize
+    ) {
+      return cached;
+    }
+
+    const dbBuf =
+      preloaded && Buffer.isBuffer(preloaded.dbBuf)
+        ? preloaded.dbBuf
+        : await fs.promises.readFile(dbPath);
+    const dbExtracted = extractModelsFromDbBuffer(dbBuf);
+    const orderedModels = dbExtracted.orderedModels.slice();
+    let modelName = dbExtracted.modelName;
+
+    if (walSize > 0) {
+      try {
+        const walBuf =
+          preloaded && Buffer.isBuffer(preloaded.walBuf)
+            ? preloaded.walBuf
+            : await fs.promises.readFile(walPath);
+        const walExtracted = extractModelsFromDbBuffer(walBuf);
+        for (const m of walExtracted.orderedModels) {
+          if (m && orderedModels[orderedModels.length - 1] !== m) {
+            orderedModels.push(m);
+          }
+        }
+        if (walExtracted.modelName) {
+          modelName = walExtracted.modelName;
+        }
+      } catch (_) {}
+    }
+
+    const info = {
+      dbMtimeMs: stat.mtimeMs,
+      mtimeMs: Math.max(stat.mtimeMs, walMtimeMs),
+      size: stat.size,
+      walMtimeMs,
+      walSize,
+      birthtimeMs: stat.birthtimeMs || 0,
+      modelName,
+      orderedModels,
+    };
+    setBoundedMap(convDbInfoCache, dbPath, info, MAX_CONV_DB_CACHE);
+    return info;
+  } catch (_) {
+    return { dbMtimeMs: 0, mtimeMs: 0, size: 0, walMtimeMs: 0, walSize: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
+  }
+}
+
+/**
+ * 根据会话 UUID 或首条消息特征文本查询会话上下文（同步保留版）
  * @param {{ convId?: string, snippet?: string }} query
  */
 function resolveConversationContext(query) {
@@ -1025,7 +1323,7 @@ function resolveConversationContext(query) {
 
   let convId = query && typeof query.convId === "string" ? query.convId.trim().toLowerCase() : "";
   let foundDb = false;
-  let dbInfo = { mtimeMs: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
+  let dbInfo = { dbMtimeMs: 0, mtimeMs: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
 
   if (fs.existsSync(dir)) {
     if (convId) {
@@ -1102,7 +1400,7 @@ function resolveConversationContext(query) {
 
   const sessionKey = convId || (query && query.key ? String(query.key) : "");
   const isLegacyConv = Boolean(
-    (convId && store.legacyConvIds.includes(convId)) ||
+    isLegacyConvId(store, convId) ||
       (dbInfo.birthtimeMs > 0 && dbInfo.birthtimeMs < store.installedAt)
   );
   const sessionRecord =
@@ -1117,6 +1415,190 @@ function resolveConversationContext(query) {
     modelName: dbInfo.modelName,
     orderedModels: dbInfo.orderedModels,
     dbMtimeMs: dbInfo.mtimeMs,
+    installedAt: store.installedAt,
+    isLegacyConv,
+    sessionRecord,
+  };
+}
+
+/**
+ * 异步非阻塞查询会话上下文（永不 reject 防渲染端 pending 死锁；I/O 结束后读取最新 sessionStore 防竞态）
+ * @param {{ key?: string, convId?: string, snippet?: string }} query
+ */
+async function resolveConversationContextAsync(query) {
+  const dir = getConversationsDir();
+  const initialConvId = query && typeof query.convId === "string" ? query.convId.trim().toLowerCase() : "";
+  const snippet = query && typeof query.snippet === "string" ? query.snippet.trim() : "";
+  const queryKey = query && query.key ? String(query.key) : "";
+  const dedupeKey = `${dir}\0${queryKey}\0${initialConvId}\0${snippet}`;
+
+  const runIoScan = async () => {
+    let convId = initialConvId;
+    let foundDb = false;
+    let dbInfo = { dbMtimeMs: 0, mtimeMs: 0, birthtimeMs: 0, modelName: "", orderedModels: [] };
+
+    try {
+      if (convId) {
+        const directDb = path.join(dir, `${convId}.db`);
+        let hasDirectDb = false;
+        try {
+          await fs.promises.access(directDb);
+          hasDirectDb = true;
+        } catch (_) {}
+
+        if (hasDirectDb) {
+          foundDb = true;
+          dbInfo = await readDbInfoAsync(directDb);
+        } else {
+          const directPb = path.join(dir, `${convId}.pb`);
+          try {
+            const st = await fs.promises.stat(directPb);
+            dbInfo.mtimeMs = st.mtimeMs;
+            dbInfo.birthtimeMs = st.birthtimeMs || 0;
+          } catch (_) {}
+        }
+      }
+
+      if (!foundDb && snippet.length >= 6) {
+        const cachedFile = snippetToFileCache.get(snippet);
+        let hasCachedFile = false;
+        if (cachedFile) {
+          try {
+            await fs.promises.access(cachedFile);
+            hasCachedFile = true;
+          } catch (_) {}
+        }
+
+        if (hasCachedFile) {
+          foundDb = true;
+          dbInfo = await readDbInfoAsync(cachedFile);
+          if (!convId) {
+            convId = path.basename(cachedFile, ".db").toLowerCase();
+          }
+        } else {
+          let names = [];
+          try {
+            names = await fs.promises.readdir(dir);
+          } catch (_) {
+            names = [];
+          }
+
+          const dbNames = names.filter((f) => f.endsWith(".db"));
+          let maxMtimeMs = 0;
+          let totalBytes = 0;
+          let fileCount = 0;
+          const entries = [];
+          for (const f of dbNames) {
+            const full = path.join(dir, f);
+            const walFull = `${full}-wal`;
+            try {
+              const dbStat = await fs.promises.stat(full);
+              let latestMtime = dbStat.mtimeMs;
+              let walStat = null;
+              totalBytes += dbStat.size;
+              fileCount += 1;
+              try {
+                const ws = await fs.promises.stat(walFull);
+                if (ws.isFile()) {
+                  walStat = ws;
+                  latestMtime = Math.max(latestMtime, ws.mtimeMs);
+                  totalBytes += ws.size;
+                  fileCount += 1;
+                }
+              } catch (_) {}
+              if (latestMtime > maxMtimeMs) maxMtimeMs = latestMtime;
+              entries.push({ full, walFull, dbStat, walStat, mtimeMs: latestMtime });
+            } catch (_) {}
+          }
+
+          const dirFp = `${maxMtimeMs}:${fileCount}:${totalBytes}`;
+          const missKey = `${dir}\0${snippet}`;
+          if (snippetMissCache.get(missKey) !== dirFp) {
+            const needle = Buffer.from(snippet, "utf8");
+            const topFiles = entries
+              .sort((a, b) => b.mtimeMs - a.mtimeMs)
+              .slice(0, MAX_SNIPPET_SCAN_FILES);
+
+            for (const item of topFiles) {
+              let matched = false;
+              let dbBuf = undefined;
+              let walBuf = undefined;
+              try {
+                dbBuf = await fs.promises.readFile(item.full);
+                if (dbBuf.includes(needle)) {
+                  matched = true;
+                } else if (item.walStat && item.walStat.size > 0) {
+                  walBuf = await fs.promises.readFile(item.walFull);
+                  if (walBuf.includes(needle)) {
+                    matched = true;
+                  }
+                }
+              } catch (_) {}
+              if (matched) {
+                snippetMissCache.delete(missKey);
+                setBoundedMap(snippetToFileCache, snippet, item.full, MAX_SNIPPET_CACHE);
+                foundDb = true;
+                // 若在 .db 命中，walBuf 仍为 undefined，readDbInfoAsync 会独立补读 .db-wal 避免漏掉活跃 WAL 模型
+                dbInfo = await readDbInfoAsync(item.full, {
+                  dbStat: item.dbStat,
+                  dbBuf,
+                  walStat: item.walStat || undefined,
+                  walBuf,
+                });
+                if (!convId) {
+                  convId = path.basename(item.full, ".db").toLowerCase();
+                }
+                break;
+              }
+            }
+
+            if (!foundDb) {
+              setBoundedMap(snippetMissCache, missKey, dirFp, MAX_SNIPPET_CACHE);
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // 永不抛错，保证渲染端总能收到回注以解除 pending 状态
+    }
+
+    return { convId, foundDb, dbInfo };
+  };
+
+  let pendingIo = inFlightConvQueries.get(dedupeKey);
+  if (!pendingIo) {
+    pendingIo = runIoScan().finally(() => {
+      if (inFlightConvQueries.get(dedupeKey) === pendingIo) {
+        inFlightConvQueries.delete(dedupeKey);
+      }
+    });
+    inFlightConvQueries.set(dedupeKey, pendingIo);
+  }
+
+  let ioRes = { convId: initialConvId, foundDb: false, dbInfo: { dbMtimeMs: 0, mtimeMs: 0, birthtimeMs: 0, modelName: "", orderedModels: [] } };
+  try {
+    ioRes = await pendingIo;
+  } catch (_) {}
+
+  // 异步 I/O 完成后再读取最新 sessionStore，彻底避免覆盖并发 persistTurnLocks 的新锁名记录
+  const store = loadSessionStore();
+  const sessionKey = ioRes.convId || queryKey;
+  const isLegacyConv = Boolean(
+    isLegacyConvId(store, ioRes.convId) ||
+      (ioRes.dbInfo.birthtimeMs > 0 && ioRes.dbInfo.birthtimeMs < store.installedAt)
+  );
+  const sessionRecord =
+    sessionKey && store.sessions[sessionKey]
+      ? store.sessions[sessionKey]
+      : { legacyBaselineDone: false, legacyTurnCount: 0, turns: {} };
+
+  return {
+    sessionKey,
+    convId: ioRes.convId,
+    foundDb: ioRes.foundDb,
+    modelName: ioRes.dbInfo.modelName,
+    orderedModels: ioRes.dbInfo.orderedModels,
+    dbMtimeMs: ioRes.dbInfo.mtimeMs,
     installedAt: store.installedAt,
     isLegacyConv,
     sessionRecord,
@@ -1186,20 +1668,48 @@ function persistTurnLocks(payload) {
 }
 
 /**
+ * 探测是否安装或残留 Shittim Chest（兼容插件目录与早期仅注入 ASAR 的 shittim-config.json）
+ */
+function detectShittimInstalled() {
+  try {
+    const geminiCfgDir =
+      process.env.AG_GEMINICHAT_CONFIG_DIR && process.env.AG_GEMINICHAT_CONFIG_DIR.trim()
+        ? process.env.AG_GEMINICHAT_CONFIG_DIR.trim()
+        : path.join(os.homedir(), ".gemini", "config");
+    const shittimRoot =
+      process.env.AG_SHITTIM_PLUGIN_ROOT && process.env.AG_SHITTIM_PLUGIN_ROOT.trim()
+        ? process.env.AG_SHITTIM_PLUGIN_ROOT.trim()
+        : path.join(geminiCfgDir, "plugins", "antigravity-shittim-chest");
+    if (fs.existsSync(path.join(shittimRoot, "plugin.json"))) {
+      return true;
+    }
+    const shittimCfgPath =
+      process.env.AG_SHITTIM_USER_DATA_DIR && process.env.AG_SHITTIM_USER_DATA_DIR.trim()
+        ? path.join(process.env.AG_SHITTIM_USER_DATA_DIR.trim(), "shittim-config.json")
+        : path.join(path.dirname(getUserDataDir()), "shittim-config.json");
+    return fs.existsSync(shittimCfgPath);
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
  * 广播当前配置到所有已挂载窗口（带指纹去重）
  * @param {boolean} force
  */
 function broadcastConfigToAllWindows(force = false) {
   const cfg = loadConfig();
   const avatars = resolveAllAvatarUrls(cfg);
+  const modelKeys = Object.keys(avatars.modelAvatarUrls).sort();
   const fingerprint = JSON.stringify({
     cfg,
+    versionKey: avatars.versionKey,
     hasCustomDefaultAvatar: avatars.hasCustomDefaultAvatar,
     defaultLen: avatars.defaultAvatarUrl.length,
     defaultHead: avatars.defaultAvatarUrl.slice(0, 48),
     claudeLen: avatars.claudeDefaultAvatarUrl.length,
-    modelKeys: Object.keys(avatars.modelAvatarUrls).sort(),
-    modelLens: Object.values(avatars.modelAvatarUrls).map((u) => u.length),
+    modelKeys,
+    modelLens: modelKeys.map((k) => avatars.modelAvatarUrls[k].length),
   });
   if (!force && fingerprint === lastBroadcastFingerprint) {
     return;
@@ -1217,6 +1727,7 @@ function broadcastConfigToAllWindows(force = false) {
 
 /**
  * 监听 %APPDATA%/Antigravity/geminichat-avatar 目录，Sidecar 修改配置或上传头像后实时热同步
+ * （用户数据根目录仅响应 config.json，避免每次写入 session-names.json 误唤醒全量配置重载）
  */
 function startConfigWatcher() {
   if (configWatcherStarted) return;
@@ -1230,13 +1741,15 @@ function startConfigWatcher() {
     }, 70);
   };
 
-  const watchDir = (dirPath) => {
+  const watchDir = (dirPath, shouldTrigger) => {
     try {
       if (!fs.existsSync(dirPath)) {
         fs.mkdirSync(dirPath, { recursive: true });
       }
       const w = fs.watch(dirPath, (_ev, filename) => {
-        if (filename && String(filename).endsWith(".tmp")) return;
+        const name = filename ? String(filename) : "";
+        if (name && name.endsWith(".tmp")) return;
+        if (typeof shouldTrigger === "function" && !shouldTrigger(name)) return;
         triggerSync();
       });
       if (typeof w.unref === "function") {
@@ -1247,8 +1760,8 @@ function startConfigWatcher() {
     }
   };
 
-  watchDir(getUserDataDir());
-  watchDir(getAvatarsDir());
+  watchDir(getUserDataDir(), (name) => !name || name === "config.json");
+  watchDir(getAvatarsDir(), () => true);
 }
 
 /**
@@ -1349,11 +1862,16 @@ function isRealAppUrl(url) {
  */
 function setupAvatarController(win) {
   const targetWc = getTargetHubWebContents(win);
+  let lastSyncedAvatarVersionKey = "";
+  let avatarSyncSeq = 0;
+
   const syncToRenderer = (cfg, preResolvedAvatars) => {
     if (!win || win.isDestroyed() || !targetWc || targetWc.isDestroyed()) {
       return;
     }
+    const seq = ++avatarSyncSeq;
     const avatars = preResolvedAvatars || resolveAllAvatarUrls(cfg);
+    const hasShittimInstalled = detectShittimInstalled();
     const payload = JSON.stringify({
       enabled: cfg.enabled !== false,
       speakerName: cfg.speakerName || "Gemini",
@@ -1364,6 +1882,8 @@ function setupAvatarController(win) {
       claudeDefaultAvatarUrl: avatars.claudeDefaultAvatarUrl,
       hasCustomDefaultAvatar: Boolean(avatars.hasCustomDefaultAvatar),
       modelAvatarUrls: avatars.modelAvatarUrls,
+      avatarVersionKey: avatars.versionKey || "",
+      hasShittimInstalled,
       awayEasterEgg: normalizeAwayEasterEggConfig(cfg.awayEasterEgg),
     });
 
@@ -1371,13 +1891,24 @@ function setupAvatarController(win) {
       (() => {
         const cfg = ${payload};
         window.__geminiChatAvatarCfg = cfg;
+        window.__geminiChatAvatarVersionKey = cfg.avatarVersionKey || "";
 
-        const THINKING_WORDS = new Set(["low", "medium", "high", "xhigh", "minimal", "max", "default", "none"]);
+        const THINKING_WORDS = new Set(["low", "medium", "high", "xhigh", "extra", "minimal", "max", "default", "none"]);
+        const GEMINI_NO_V4_CODENAMES = { neon: "Neon", hydrogen: "Hydrogen", carbon: "Carbon", helium: "Helium" };
         const isClaudeModel = (name) => /\\bclaude\\b|\\b(sonnet|opus|haiku)\\b/i.test(String(name || ""));
         const normalizeBaseModel = (name) => {
           const raw = String(name || "").trim();
           if (!raw) return "Gemini";
           const words = raw.split(/\\s+/).filter(Boolean);
+          if (words.length >= 2 && words[0].toLowerCase() === "orchestrator") {
+            if (words.length === 2) {
+              const inner = words[1].replace(/^[(\\[,]+|[)\\],]+$/g, "").toLowerCase();
+              if (GEMINI_NO_V4_CODENAMES[inner]) {
+                return "Gemini " + GEMINI_NO_V4_CODENAMES[inner];
+              }
+            }
+            words.shift();
+          }
           while (words.length > 1) {
             const cleanLast = words[words.length - 1].replace(/^[(\\[,]+|[)\\],]+$/g, "").toLowerCase();
             if (THINKING_WORDS.has(cleanLast)) {
@@ -1386,18 +1917,39 @@ function setupAvatarController(win) {
               break;
             }
           }
+          if (
+            words.length === 3 &&
+            words[0].toLowerCase() === "gemini" &&
+            words[1] === "4" &&
+            GEMINI_NO_V4_CODENAMES[words[2].toLowerCase()]
+          ) {
+            return "Gemini " + GEMINI_NO_V4_CODENAMES[words[2].toLowerCase()];
+          }
+          if (
+            words.length === 2 &&
+            words[0].toLowerCase() === "gemini" &&
+            GEMINI_NO_V4_CODENAMES[words[1].toLowerCase()]
+          ) {
+            return "Gemini " + GEMINI_NO_V4_CODENAMES[words[1].toLowerCase()];
+          }
           return words.join(" ") || "Gemini";
         };
         const formatLiveModelLabel = (raw) => {
           const text = String(raw || "").replace(/\\s+/g, " ").trim();
           if (!text) return "";
-          // 统一去除思考等级括号，如 "Gemini 4 Neon (High)" -> "Gemini 4 Neon High"
+          // 统一去除思考等级括号并去掉 Gemini 4 Neon/Hydrogen/Carbon/Helium 的旧版 4 版本号
           return text
-            .replace(/\\((low|medium|high|xhigh|minimal|max|default|none)\\)/gi, "$1")
+            .replace(/\\((low|medium|high|xhigh|extra\\s+high|extra|minimal|max|default|none)\\)/gi, "$1")
+            .replace(/\\bGemini\\s+4\\s+(Neon|Hydrogen|Carbon|Helium)\\b/gi, (_m, code) => {
+              const canon = GEMINI_NO_V4_CODENAMES[String(code).toLowerCase()] || code;
+              return "Gemini " + canon;
+            })
             .replace(/\\s+/g, " ")
             .trim();
         };
 
+        let cachedAvatarCssSize = -1;
+        let cachedAvatarCssText = "";
         const ensureStyle = (sizePx) => {
           let styleEl = document.getElementById("geminichat-avatar-style");
           if (!styleEl && document.head) {
@@ -1406,8 +1958,10 @@ function setupAvatarController(win) {
             document.head.appendChild(styleEl);
           }
           if (!styleEl) return;
-          const leftOffset = -(sizePx + 12);
-          styleEl.textContent = [
+          if (cachedAvatarCssSize !== sizePx || !cachedAvatarCssText) {
+            cachedAvatarCssSize = sizePx;
+            const leftOffset = -(sizePx + 12);
+            cachedAvatarCssText = [
             ".shittim-gemini-header, .shittim-gemini-avatar-col, .shittim-gemini-name-row, .shittim-gemini-model-row, .shittim-gemini-avatar-header {",
             "  display: none !important;",
             "}",
@@ -1518,6 +2072,10 @@ function setupAvatarController(win) {
             "  margin: 0;",
             "}"
           ].join(" ");
+          }
+          if (styleEl.textContent !== cachedAvatarCssText) {
+            styleEl.textContent = cachedAvatarCssText;
+          }
         };
 
         const extractCleanTextNoIcons = (el) => {
@@ -1572,6 +2130,9 @@ function setupAvatarController(win) {
                     }
                     if (planner && typeof planner.label === "string" && planner.label.trim()) {
                       return formatLiveModelLabel(planner.label);
+                    }
+                    if (selLabel) {
+                      return formatLiveModelLabel(selLabel);
                     }
                   } else if (selLabel) {
                     return formatLiveModelLabel(selLabel);
@@ -1638,31 +2199,34 @@ function setupAvatarController(win) {
           let curr = rootNode;
           for (let depth = 0; curr && depth < 6; depth += 1) {
             if (isHorizontalLayoutNode(curr)) {
-              const candidates = Array.from(curr.children).filter((child) => {
-                if (!child || child.nodeType !== 1) return false;
+              const candidates = [];
+              for (const child of Array.from(curr.children)) {
+                if (!child || child.nodeType !== 1) continue;
                 if (
                   child.classList.contains("geminichat-header") ||
                   child.classList.contains("geminichat-avatar-col")
                 ) {
-                  return false;
+                  continue;
                 }
                 if (isUserMessageNode(child) || child.querySelector('[data-testid="agent-input-box"], textarea, [contenteditable="true"]')) {
-                  return false;
+                  continue;
                 }
                 const r = child.getBoundingClientRect();
-                if (r.width < 160 || r.height < 20) return false;
-                return Boolean(
+                if (r.width < 160 || r.height < 20) continue;
+                if (
                   child.matches('[data-markdown-root], .leading-relaxed, [role="article"]') ||
                   child.querySelector('[data-testid="worked-for-collapsible"], [data-testid="thinking-collapsible-trigger"], [data-testid="tool-group-collapsible"], [data-markdown-root], .leading-relaxed, p, pre, ul, ol')
-                );
-              });
+                ) {
+                  candidates.push({ el: child, width: r.width });
+                }
+              }
               if (candidates.length === 1) {
-                curr = candidates[0];
+                curr = candidates[0].el;
                 continue;
               }
               if (candidates.length > 1) {
-                candidates.sort((a, b) => b.getBoundingClientRect().width - a.getBoundingClientRect().width);
-                curr = candidates[0];
+                candidates.sort((a, b) => b.width - a.width);
+                curr = candidates[0].el;
                 continue;
               }
               return null;
@@ -1793,20 +2357,6 @@ function setupAvatarController(win) {
           }
 
           if (feedContainer) {
-            if (!feedContainer.dataset.geminiChatFeedObserved) {
-              feedContainer.dataset.geminiChatFeedObserved = "1";
-              const convObs = new MutationObserver(() => {
-                if (window.__geminiChatScheduleApply) {
-                  window.__geminiChatScheduleApply();
-                }
-              });
-              convObs.observe(feedContainer, { childList: true });
-              if (!window.__geminiChatTrackedObservers) {
-                window.__geminiChatTrackedObservers = [];
-              }
-              window.__geminiChatTrackedObservers.push({ target: feedContainer, observer: convObs });
-            }
-
             Array.from(feedContainer.children).forEach((child) => {
               if (rawTurnSet.has(child)) return;
               if (isAssistantTurnNode(child)) {
@@ -1835,18 +2385,75 @@ function setupAvatarController(win) {
           return arr;
         };
 
-        const cleanupLegacyShittimAvatar = (turnEl) => {
-          Array.from(turnEl.classList).forEach((cls) => {
-            if (cls.startsWith("shittim-") && cls.endsWith("-turn")) {
-              turnEl.classList.remove(cls);
+        const isOverlayOnlyNode = (node) => {
+          if (!node || node.nodeType !== 1 || !node.classList) return false;
+          for (let i = 0; i < node.classList.length; i += 1) {
+            const cls = node.classList[i];
+            if (cls.startsWith("ag-ir-") || cls.startsWith("geminichat-away-")) {
+              return true;
             }
-          });
-          turnEl.querySelectorAll(":scope > .shittim-gemini-header, :scope > .shittim-gemini-avatar-col, :scope > .shittim-gemini-name-row, :scope > .shittim-gemini-model-row, :scope > .shittim-gemini-avatar-header").forEach((el) => el.remove());
+          }
+          return false;
+        };
+
+        const isPureOverlayMutationBatch = (mutations) => {
+          if (!mutations || mutations.length === 0) return false;
+          let sawAnyNode = false;
+          for (let i = 0; i < mutations.length; i += 1) {
+            const m = mutations[i];
+            for (let j = 0; j < m.addedNodes.length; j += 1) {
+              sawAnyNode = true;
+              if (!isOverlayOnlyNode(m.addedNodes[j])) return false;
+            }
+            for (let j = 0; j < m.removedNodes.length; j += 1) {
+              sawAnyNode = true;
+              if (!isOverlayOnlyNode(m.removedNodes[j])) return false;
+            }
+          }
+          return sawAnyNode;
+        };
+
+        const cleanupLegacyShittimAvatar = (turnEl) => {
+          if (typeof turnEl.className === "string" && turnEl.className.includes("shittim-")) {
+            for (const cls of Array.from(turnEl.classList)) {
+              if (cls.startsWith("shittim-") && cls.endsWith("-turn")) {
+                turnEl.classList.remove(cls);
+              }
+            }
+          }
+          const children = turnEl.children;
+          for (let i = children.length - 1; i >= 0; i -= 1) {
+            const el = children[i];
+            const cl = el.classList;
+            if (
+              cl &&
+              (cl.contains("shittim-gemini-header") ||
+                cl.contains("shittim-gemini-avatar-col") ||
+                cl.contains("shittim-gemini-name-row") ||
+                cl.contains("shittim-gemini-model-row") ||
+                cl.contains("shittim-gemini-avatar-header"))
+            ) {
+              el.remove();
+            }
+          }
         };
 
         const cleanupTurn = (turnEl) => {
           turnEl.classList.remove("geminichat-avatar-turn");
-          turnEl.querySelectorAll(":scope > .geminichat-header, :scope > .geminichat-avatar-col, :scope > .geminichat-name-row, :scope > .geminichat-model-row").forEach((el) => el.remove());
+          const children = turnEl.children;
+          for (let i = children.length - 1; i >= 0; i -= 1) {
+            const el = children[i];
+            const cl = el.classList;
+            if (
+              cl &&
+              (cl.contains("geminichat-header") ||
+                cl.contains("geminichat-avatar-col") ||
+                cl.contains("geminichat-name-row") ||
+                cl.contains("geminichat-model-row"))
+            ) {
+              el.remove();
+            }
+          }
         };
 
         const pickActiveConversationView = () => {
@@ -1870,8 +2477,9 @@ function setupAvatarController(win) {
 
         const resolveEffectiveNameForModel = (curCfg, baseModel) => {
           const globalName = (curCfg.speakerName || "Gemini").trim() || "Gemini";
-          if (curCfg.perModelEnabled && curCfg.modelSettings && baseModel) {
-            const m = curCfg.modelSettings[baseModel];
+          const canonKey = baseModel ? normalizeBaseModel(baseModel) : "";
+          if (curCfg.perModelEnabled && curCfg.modelSettings && canonKey) {
+            const m = curCfg.modelSettings[canonKey];
             if (m && typeof m.speakerName === "string" && m.speakerName.trim()) {
               return m.speakerName.trim();
             }
@@ -1880,10 +2488,11 @@ function setupAvatarController(win) {
         };
 
         const resolveAvatarUrlForModel = (curCfg, baseModel) => {
-          if (curCfg.perModelEnabled && curCfg.modelAvatarUrls && baseModel && curCfg.modelAvatarUrls[baseModel]) {
-            return curCfg.modelAvatarUrls[baseModel];
+          const canonKey = baseModel ? normalizeBaseModel(baseModel) : "";
+          if (curCfg.perModelEnabled && curCfg.modelAvatarUrls && canonKey && curCfg.modelAvatarUrls[canonKey]) {
+            return curCfg.modelAvatarUrls[canonKey];
           }
-          if (isClaudeModel(baseModel) && curCfg.claudeDefaultAvatarUrl) {
+          if (isClaudeModel(canonKey || baseModel) && curCfg.claudeDefaultAvatarUrl) {
             return curCfg.claudeDefaultAvatarUrl;
           }
           return curCfg.defaultAvatarUrl || "";
@@ -1901,7 +2510,12 @@ function setupAvatarController(win) {
               } catch (_) {}
               if (item.target && item.target.dataset) {
                 delete item.target.dataset.geminiChatAvatarObserved;
-                delete item.target.dataset.geminiChatFeedObserved;
+              }
+              if (window.__geminiChatObservedConv === item.target) {
+                window.__geminiChatObservedConv = null;
+              }
+              if (window.__geminiChatConvObserver === item.observer) {
+                window.__geminiChatConvObserver = null;
               }
             } else {
               kept.push(item);
@@ -1914,6 +2528,8 @@ function setupAvatarController(win) {
           const cur = window.__geminiChatAvatarCfg;
           if (!cur || !cur.enabled || !cur.defaultAvatarUrl) {
             pruneTrackedObservers(true);
+            window.__geminiChatObservedConv = null;
+            window.__geminiChatConvObserver = null;
             const oldStyle = document.getElementById("geminichat-avatar-style");
             if (oldStyle) oldStyle.remove();
             document.querySelectorAll(".geminichat-avatar-turn").forEach((el) => el.classList.remove("geminichat-avatar-turn"));
@@ -1926,19 +2542,26 @@ function setupAvatarController(win) {
           ensureStyle(sizePx);
 
           const conv = pickActiveConversationView();
-          if (!conv) return;
+          if (!conv) {
+            window.__geminiChatObservedConv = null;
+            return;
+          }
+          window.__geminiChatObservedConv = conv;
 
           if (!conv.dataset.geminiChatAvatarObserved) {
             conv.dataset.geminiChatAvatarObserved = "1";
             if (!window.__geminiChatTrackedObservers) {
               window.__geminiChatTrackedObservers = [];
             }
-            const obs = new MutationObserver(() => {
+            const obs = new MutationObserver((mutations) => {
+              // 仅忽略纯彩蛋覆层变更；宿主若移除 .geminichat-header 仍会触发自愈，自身同步写入由 applyAvatars 末尾 takeRecords() 排空
+              if (isPureOverlayMutationBatch(mutations)) return;
               if (window.__geminiChatScheduleApply) {
                 window.__geminiChatScheduleApply();
               }
             });
             obs.observe(conv, { childList: true, subtree: true });
+            window.__geminiChatConvObserver = obs;
             window.__geminiChatTrackedObservers.push({ target: conv, observer: obs });
             if (typeof ResizeObserver === "function") {
               const rObs = new ResizeObserver(() => {
@@ -1949,6 +2572,11 @@ function setupAvatarController(win) {
               rObs.observe(conv);
               window.__geminiChatTrackedObservers.push({ target: conv, observer: rObs });
             }
+          } else if (!window.__geminiChatConvObserver || (window.__geminiChatTrackedObservers && !window.__geminiChatTrackedObservers.some((it) => it.target === conv && it.observer === window.__geminiChatConvObserver))) {
+            const found = Array.isArray(window.__geminiChatTrackedObservers)
+              ? window.__geminiChatTrackedObservers.find((it) => it && it.target === conv && typeof it.observer.takeRecords === "function")
+              : null;
+            if (found) window.__geminiChatConvObserver = found.observer;
           }
 
           if (!window.__geminiChatConvContexts) {
@@ -2035,9 +2663,12 @@ function setupAvatarController(win) {
             fallbackModelName = detectedLiveModel;
           }
 
-          document.querySelectorAll('[class*="shittim-"][class*="-turn"]').forEach((el) => {
-            cleanupLegacyShittimAvatar(el);
-          });
+          if (cur.hasShittimInstalled || !window.__geminiChatShittimInitCleaned) {
+            window.__geminiChatShittimInitCleaned = true;
+            document.querySelectorAll('[class*="shittim-"][class*="-turn"]').forEach((el) => {
+              cleanupLegacyShittimAvatar(el);
+            });
+          }
 
           const resolveTurnContentMetrics = (turnEl) => {
             const turnRect = turnEl.getBoundingClientRect();
@@ -2161,7 +2792,11 @@ function setupAvatarController(win) {
             return fallbackModelName;
           };
 
-          turns.forEach((turnEl, idx) => {
+          // 严格四阶段读写分离：阶段 0（前置只读过滤含 getComputedStyle）-> 阶段 1（批量 DOM 写入）-> 阶段 2（批量布局读取）-> 阶段 3（批量 CSS 变量条件写入），将 N 次强制同步回流压降至 <=1 次
+          const invalidTurns = [];
+          const validTurnEntries = [];
+          for (let idx = 0; idx < turns.length; idx += 1) {
+            const turnEl = turns[idx];
             if (
               turnEl.classList.contains("geminichat-header") ||
               turnEl.classList.contains("geminichat-meta") ||
@@ -2169,16 +2804,42 @@ function setupAvatarController(win) {
               turnEl.classList.contains("geminichat-name-row") ||
               turnEl.classList.contains("geminichat-model-row")
             ) {
-              return;
+              continue;
             }
             if (isUserMessageNode(turnEl) || isHorizontalLayoutNode(turnEl)) {
-              cleanupTurn(turnEl);
-              return;
+              invalidTurns.push(turnEl);
+              continue;
             }
+            validTurnEntries.push({ turnEl, idx });
+          }
+
+          for (let i = 0; i < invalidTurns.length; i += 1) {
+            cleanupTurn(invalidTurns[i]);
+          }
+
+          const headerPairs = [];
+          for (let i = 0; i < validTurnEntries.length; i += 1) {
+            const { turnEl, idx } = validTurnEntries[i];
 
             cleanupLegacyShittimAvatar(turnEl);
             turnEl.classList.add("geminichat-avatar-turn");
-            turnEl.querySelectorAll(":scope > .geminichat-avatar-col, :scope > .geminichat-name-row, :scope > .geminichat-model-row").forEach((el) => el.remove());
+
+            let headerEl = null;
+            const directChildren = turnEl.children;
+            for (let c = directChildren.length - 1; c >= 0; c -= 1) {
+              const el = directChildren[c];
+              const cl = el.classList;
+              if (!cl) continue;
+              if (cl.contains("geminichat-header")) {
+                headerEl = el;
+              } else if (
+                cl.contains("geminichat-avatar-col") ||
+                cl.contains("geminichat-name-row") ||
+                cl.contains("geminichat-model-row")
+              ) {
+                el.remove();
+              }
+            }
 
             const idxKey = String(idx);
             const lockedTurn = existingTurnsMap[idxKey];
@@ -2255,7 +2916,6 @@ function setupAvatarController(win) {
 
             const avatarUrl = resolveAvatarUrlForModel(cur, turnBaseModel);
 
-            let headerEl = turnEl.querySelector(":scope > .geminichat-header");
             if (!headerEl) {
               headerEl = document.createElement("div");
               headerEl.className = "geminichat-header";
@@ -2306,7 +2966,18 @@ function setupAvatarController(win) {
               }
             }
 
-            const turnMetrics = resolveTurnContentMetrics(turnEl);
+            headerPairs.push({ turnEl, headerEl });
+          }
+
+          // 阶段 2：批量只读布局测量（仅触发 <=1 次统一回流）
+          const metricsList = headerPairs.map((pair) => ({
+            headerEl: pair.headerEl,
+            metrics: resolveTurnContentMetrics(pair.turnEl),
+          }));
+
+          // 阶段 3：批量按需写入 CSS 变量
+          for (let i = 0; i < metricsList.length; i += 1) {
+            const { headerEl, metrics: turnMetrics } = metricsList[i];
             if (turnMetrics.insetPx > 20) {
               const nextInset = turnMetrics.insetPx + "px";
               const nextWidth = turnMetrics.widthPx + "px";
@@ -2317,10 +2988,19 @@ function setupAvatarController(win) {
                 headerEl.style.setProperty("--geminichat-header-width", nextWidth);
               }
             } else {
-              headerEl.style.removeProperty("--geminichat-header-inset");
-              headerEl.style.removeProperty("--geminichat-header-width");
+              if (headerEl.style.getPropertyValue("--geminichat-header-inset")) {
+                headerEl.style.removeProperty("--geminichat-header-inset");
+              }
+              if (headerEl.style.getPropertyValue("--geminichat-header-width")) {
+                headerEl.style.removeProperty("--geminichat-header-width");
+              }
             }
-          });
+          }
+
+          // 排空本次同步写入在 conv Observer 中产生的变更记录，阻断自触发空跑而不影响宿主移除 header 的自愈
+          if (window.__geminiChatConvObserver && typeof window.__geminiChatConvObserver.takeRecords === "function") {
+            window.__geminiChatConvObserver.takeRecords();
+          }
 
           if (ctxReady && ctx.sessionKey && (pendingLocks.length > 0 || (isLegacyConv && !legacyBaselineDone && turns.length > 0))) {
             if (!ctx.sessionRecord) ctx.sessionRecord = { legacyBaselineDone: false, legacyTurnCount: 0, turns: {} };
@@ -2388,12 +3068,19 @@ function setupAvatarController(win) {
 
           window.addEventListener("scroll", (ev) => {
             const t = ev && ev.target;
-            if (
-              !t ||
-              t === document ||
-              t === window ||
-              (t.nodeType === 1 && (t.closest('div[data-testid="conversation-view"]') || t.querySelector('div[data-testid="conversation-view"]')))
-            ) {
+            if (!t || t === document || t === window) {
+              scheduleApply();
+              return;
+            }
+            if (t.nodeType !== 1) return;
+            const obsConv = window.__geminiChatObservedConv;
+            if (obsConv && obsConv.isConnected && obsConv.offsetParent !== null) {
+              if (obsConv.contains(t) || t.contains(obsConv)) {
+                scheduleApply();
+              }
+              return;
+            }
+            if (t.closest('div[data-testid="conversation-view"]') || t.querySelector('div[data-testid="conversation-view"]')) {
               scheduleApply();
             }
           }, { capture: true, passive: true });
@@ -2405,10 +3092,21 @@ function setupAvatarController(win) {
             }, 160);
           }, true);
 
-          // 监听 React SPA 首次挂载 conversation-view 或切页重建 DOM
+          // 监听 React SPA 首次挂载 conversation-view 或切页重建 DOM（当前会话内部流式变更 O(1) 短路，断连或外部变更照常响应）
           const mountTarget = document.body || document.documentElement;
           if (mountTarget) {
-            const mountObs = new MutationObserver(() => {
+            const mountObs = new MutationObserver((mutations) => {
+              const obsConv = window.__geminiChatObservedConv;
+              if (obsConv && obsConv.isConnected) {
+                let hasExternalChange = false;
+                for (let i = 0; i < mutations.length; i += 1) {
+                  if (!obsConv.contains(mutations[i].target)) {
+                    hasExternalChange = true;
+                    break;
+                  }
+                }
+                if (!hasExternalChange) return;
+              }
               if (document.querySelector('div[data-testid="conversation-view"]:not([data-gemini-chat-avatar-observed="1"])')) {
                 scheduleApply();
               }
@@ -2421,6 +3119,47 @@ function setupAvatarController(win) {
         }
 
         // ---- 失焦留白彩蛋（Away Easter Egg）：纯视觉覆盖层，绝不篡改 React 原始 textNode ----
+        const AWAY_CSS_TEXT = [
+          ".geminichat-away-host {",
+          "  position: relative !important;",
+          "}",
+          ".geminichat-away-host.geminichat-away-masked {",
+          "  color: transparent !important;",
+          "  -webkit-text-fill-color: transparent !important;",
+          "  text-shadow: none !important;",
+          "}",
+          ".geminichat-away-host.geminichat-away-masked > *:not(.geminichat-away-overlay) {",
+          "  opacity: 0 !important;",
+          "}",
+          ".geminichat-away-overlay {",
+          "  position: absolute;",
+          "  inset: 0;",
+          "  display: flex;",
+          "  align-items: center;",
+          "  overflow: hidden;",
+          "  white-space: nowrap;",
+          "  text-overflow: ellipsis;",
+          "  pointer-events: none;",
+          "  z-index: 8;",
+          "  font-weight: 600;",
+          "  letter-spacing: 0.02em;",
+          "  color: #e11d48;",
+          "  -webkit-text-fill-color: #e11d48;",
+          "  text-shadow: 0 0 10px rgba(225, 29, 72, 0.28);",
+          "  transition: opacity 0.14s ease;",
+          "}",
+          'html[data-theme="dark"] .geminichat-away-overlay, body.dark .geminichat-away-overlay, .dark .geminichat-away-overlay {',
+          "  color: #fb7185;",
+          "  -webkit-text-fill-color: #fb7185;",
+          "  text-shadow: 0 0 12px rgba(244, 63, 94, 0.42);",
+          "}",
+          ".geminichat-away-overlay.is-scrambling {",
+          "  font-family: ui-monospace, Consolas, monospace;",
+          "  color: #f43f5e;",
+          "  -webkit-text-fill-color: #f43f5e;",
+          "  text-shadow: -1.5px 0 rgba(34, 211, 238, 0.45), 1.5px 0 rgba(225, 29, 72, 0.72);",
+          "}",
+        ].join("\\n");
         const ensureAwayStyle = () => {
           let st = document.getElementById("geminichat-away-style");
           if (!st && document.head) {
@@ -2429,47 +3168,9 @@ function setupAvatarController(win) {
             document.head.appendChild(st);
           }
           if (!st) return;
-          st.textContent = [
-            ".geminichat-away-host {",
-            "  position: relative !important;",
-            "}",
-            ".geminichat-away-host.geminichat-away-masked {",
-            "  color: transparent !important;",
-            "  -webkit-text-fill-color: transparent !important;",
-            "  text-shadow: none !important;",
-            "}",
-            ".geminichat-away-host.geminichat-away-masked > *:not(.geminichat-away-overlay) {",
-            "  opacity: 0 !important;",
-            "}",
-            ".geminichat-away-overlay {",
-            "  position: absolute;",
-            "  inset: 0;",
-            "  display: flex;",
-            "  align-items: center;",
-            "  overflow: hidden;",
-            "  white-space: nowrap;",
-            "  text-overflow: ellipsis;",
-            "  pointer-events: none;",
-            "  z-index: 8;",
-            "  font-weight: 600;",
-            "  letter-spacing: 0.02em;",
-            "  color: #e11d48;",
-            "  -webkit-text-fill-color: #e11d48;",
-            "  text-shadow: 0 0 10px rgba(225, 29, 72, 0.28);",
-            "  transition: opacity 0.14s ease;",
-            "}",
-            'html[data-theme="dark"] .geminichat-away-overlay, body.dark .geminichat-away-overlay, .dark .geminichat-away-overlay {',
-            "  color: #fb7185;",
-            "  -webkit-text-fill-color: #fb7185;",
-            "  text-shadow: 0 0 12px rgba(244, 63, 94, 0.42);",
-            "}",
-            ".geminichat-away-overlay.is-scrambling {",
-            "  font-family: ui-monospace, Consolas, monospace;",
-            "  color: #f43f5e;",
-            "  -webkit-text-fill-color: #f43f5e;",
-            "  text-shadow: -1.5px 0 rgba(34, 211, 238, 0.45), 1.5px 0 rgba(225, 29, 72, 0.72);",
-            "}",
-          ].join("\\n");
+          if (st.textContent !== AWAY_CSS_TEXT) {
+            st.textContent = AWAY_CSS_TEXT;
+          }
         };
 
         ensureAwayStyle();
@@ -2867,7 +3568,18 @@ function setupAvatarController(win) {
           })
         : "";
     const combinedScript = reconcilerBoot ? `${reconcilerBoot}\n${script}` : script;
-    void targetWc.executeJavaScript(combinedScript).catch(() => {});
+    void targetWc
+      .executeJavaScript(combinedScript)
+      .then(() => {
+        if (seq === avatarSyncSeq) {
+          lastSyncedAvatarVersionKey = avatars.versionKey || "";
+        }
+      })
+      .catch(() => {
+        if (seq === avatarSyncSeq) {
+          lastSyncedAvatarVersionKey = "";
+        }
+      });
   };
 
   const onConsoleMessage = (eventOrLevel, _level, messageArg) => {
@@ -2882,13 +3594,14 @@ function setupAvatarController(win) {
     if (message.startsWith("__GEMINICHAT_QUERY__:")) {
       try {
         const q = JSON.parse(message.slice("__GEMINICHAT_QUERY__:".length));
-        const ctx = resolveConversationContext(q);
-        if (!win.isDestroyed() && targetWc && !targetWc.isDestroyed()) {
-          const call = `window.__geminiChatSetConvContext && window.__geminiChatSetConvContext(${JSON.stringify(
-            q.key || ""
-          )}, ${JSON.stringify(ctx)});`;
-          void targetWc.executeJavaScript(call).catch(() => {});
-        }
+        void resolveConversationContextAsync(q).then((ctx) => {
+          if (!win.isDestroyed() && targetWc && !targetWc.isDestroyed()) {
+            const call = `window.__geminiChatSetConvContext && window.__geminiChatSetConvContext(${JSON.stringify(
+              q.key || ""
+            )}, ${JSON.stringify(ctx)});`;
+            void targetWc.executeJavaScript(call).catch(() => {});
+          }
+        });
       } catch (_) {
         // Ignore malformed query
       }
@@ -2906,6 +3619,7 @@ function setupAvatarController(win) {
   };
 
   const onDidFinishLoad = () => {
+    lastSyncedAvatarVersionKey = "";
     const cfg = loadConfig();
     syncToRenderer(cfg, resolveAllAvatarUrls(cfg));
   };
@@ -3111,24 +3825,36 @@ function setupAvatarController(win) {
       if (!win || win.isDestroyed() || !targetWc || targetWc.isDestroyed()) {
         return;
       }
+      const seq = ++avatarSyncSeq;
       const avatars = preResolvedAvatars || resolveAllAvatarUrls(nextCfg);
-      const lightweightPayload = JSON.stringify({
-        enabled: nextCfg.enabled !== false,
-        speakerName: nextCfg.speakerName || "Gemini",
-        showModelName: nextCfg.showModelName !== false,
-        perModelEnabled: Boolean(nextCfg.perModelEnabled),
-        modelSettings: nextCfg.modelSettings || {},
-        defaultAvatarUrl: avatars.defaultAvatarUrl,
-        claudeDefaultAvatarUrl: avatars.claudeDefaultAvatarUrl,
-        hasCustomDefaultAvatar: Boolean(avatars.hasCustomDefaultAvatar),
-        modelAvatarUrls: avatars.modelAvatarUrls,
-        awayEasterEgg: normalizeAwayEasterEggConfig(nextCfg.awayEasterEgg),
-      });
-      void targetWc
-        .executeJavaScript(
-          `(() => {
-            if (!window.__geminiChatObserverInstalled || typeof window.__geminiChatApplyAvatars !== "function") return false;
-            window.__geminiChatAvatarCfg = ${lightweightPayload};
+      const nextVersionKey = avatars.versionKey || "";
+      const hasShittimInstalled = detectShittimInstalled();
+      const canSendDelta = Boolean(
+        lastSyncedAvatarVersionKey && nextVersionKey && lastSyncedAvatarVersionKey === nextVersionKey
+      );
+
+      let updateScript = "";
+      if (canSendDelta) {
+        const deltaPayload = JSON.stringify({
+          enabled: nextCfg.enabled !== false,
+          speakerName: nextCfg.speakerName || "Gemini",
+          showModelName: nextCfg.showModelName !== false,
+          perModelEnabled: Boolean(nextCfg.perModelEnabled),
+          modelSettings: nextCfg.modelSettings || {},
+          hasCustomDefaultAvatar: Boolean(avatars.hasCustomDefaultAvatar),
+          avatarVersionKey: nextVersionKey,
+          hasShittimInstalled,
+          awayEasterEgg: normalizeAwayEasterEggConfig(nextCfg.awayEasterEgg),
+        });
+        updateScript = `(() => {
+            if (
+              !window.__geminiChatObserverInstalled ||
+              typeof window.__geminiChatApplyAvatars !== "function" ||
+              !window.__geminiChatAvatarCfg ||
+              !window.__geminiChatAvatarCfg.defaultAvatarUrl ||
+              window.__geminiChatAvatarVersionKey !== ${JSON.stringify(nextVersionKey)}
+            ) return false;
+            window.__geminiChatAvatarCfg = Object.assign({}, window.__geminiChatAvatarCfg, ${deltaPayload});
             if (!window.__geminiChatAvatarCfg.awayEasterEgg || !window.__geminiChatAvatarCfg.awayEasterEgg.enabled) {
               if (window.__geminiChatAwayCtrl && typeof window.__geminiChatAwayCtrl.clear === "function") {
                 window.__geminiChatAwayCtrl.clear();
@@ -3139,14 +3865,56 @@ function setupAvatarController(win) {
             }
             window.__geminiChatApplyAvatars();
             return true;
-          })()`
-        )
+          })()`;
+      } else {
+        const fullPayload = JSON.stringify({
+          enabled: nextCfg.enabled !== false,
+          speakerName: nextCfg.speakerName || "Gemini",
+          showModelName: nextCfg.showModelName !== false,
+          perModelEnabled: Boolean(nextCfg.perModelEnabled),
+          modelSettings: nextCfg.modelSettings || {},
+          defaultAvatarUrl: avatars.defaultAvatarUrl,
+          claudeDefaultAvatarUrl: avatars.claudeDefaultAvatarUrl,
+          hasCustomDefaultAvatar: Boolean(avatars.hasCustomDefaultAvatar),
+          modelAvatarUrls: avatars.modelAvatarUrls,
+          avatarVersionKey: nextVersionKey,
+          hasShittimInstalled,
+          awayEasterEgg: normalizeAwayEasterEggConfig(nextCfg.awayEasterEgg),
+        });
+        updateScript = `(() => {
+            if (!window.__geminiChatObserverInstalled || typeof window.__geminiChatApplyAvatars !== "function") return false;
+            window.__geminiChatAvatarCfg = ${fullPayload};
+            window.__geminiChatAvatarVersionKey = ${JSON.stringify(nextVersionKey)};
+            if (!window.__geminiChatAvatarCfg.awayEasterEgg || !window.__geminiChatAvatarCfg.awayEasterEgg.enabled) {
+              if (window.__geminiChatAwayCtrl && typeof window.__geminiChatAwayCtrl.clear === "function") {
+                window.__geminiChatAwayCtrl.clear();
+              }
+            }
+            if (window.__agIdleReconciler && typeof window.__agIdleReconciler.setEnabled === "function") {
+              window.__agIdleReconciler.setEnabled(Boolean(window.__geminiChatAvatarCfg.awayEasterEgg && window.__geminiChatAvatarCfg.awayEasterEgg.enabled));
+            }
+            window.__geminiChatApplyAvatars();
+            return true;
+          })()`;
+      }
+
+      void targetWc
+        .executeJavaScript(updateScript)
         .then((handled) => {
-          if (!handled) {
+          if (handled) {
+            if (seq === avatarSyncSeq) {
+              lastSyncedAvatarVersionKey = nextVersionKey;
+            }
+          } else if (seq === avatarSyncSeq) {
+            lastSyncedAvatarVersionKey = "";
             syncToRenderer(nextCfg, avatars);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (seq === avatarSyncSeq) {
+            lastSyncedAvatarVersionKey = "";
+          }
+        });
     },
     dispose() {
       clearAwayTimers();

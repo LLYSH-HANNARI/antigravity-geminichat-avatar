@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use lifecycle::{
     handle_cleanup_after_pid, handle_deferred_swap, handle_hook_session_start, handle_watch_update,
 };
-use patcher::{inspect_asar, patch_asar_in_place, unpatch_asar_in_place, LOADER_VERSION};
+use patcher::{inspect_asar, inspect_asar_fast, patch_asar_in_place, unpatch_asar_in_place, LOADER_VERSION};
 use paths::{
     detect_asar_path, is_safe_plugin_dir_to_delete, is_safe_user_data_dir_to_delete,
     plugin_binary_path, plugin_root, relaunch_antigravity, user_data_dir,
@@ -416,7 +416,7 @@ fn run_interactive_wizard() -> Result<()> {
     let mut pending_self_cleanup_dir: Option<PathBuf> = None;
 
     loop {
-        let info = inspect_asar(&asar_path)?;
+        let info = inspect_asar_fast(&asar_path)?;
         let plugin_manifest_exists = root.join("plugin.json").exists();
         let runtime_exists = root.join("runtime").join("geminiChatAvatar.js").exists();
         let is_installed = plugin_manifest_exists && runtime_exists && info.patched;

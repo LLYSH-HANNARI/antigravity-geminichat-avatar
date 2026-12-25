@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import zlib from "zlib";
 import crypto from "crypto";
+import { spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -10,6 +11,146 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 
 /** 运行时依赖的资源文件 */
 const RUNTIME_ASSETS = ["DefaultAvatar_Gemini.jpg", "DefaultAvatar_Claude.jpg"];
+
+/** 打包期默认头像缩放参数（仅作用于内存打包副本，绝不修改仓库 assets/ 原图） */
+const AVATAR_PACK_MAX_PX = 512;
+const AVATAR_PACK_JPEG_QUALITY = 92;
+const MAX_STRICT_RUNTIME_ZIP_BYTES = 500_000;
+
+const PILLOW_PROBE_SCRIPT =
+  "import PIL, PIL.Image, PIL.ImageOps, PIL.ImageCms; print(PIL.__version__)";
+
+const PILLOW_RESIZE_SCRIPT = `
+import io, os, sys
+from PIL import Image, ImageOps, ImageCms
+
+if sys.platform == "win32":
+    import msvcrt
+    msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+
+src_path = sys.argv[1]
+max_px = int(sys.argv[2])
+quality = int(sys.argv[3])
+resampling = getattr(Image, "Resampling", Image).LANCZOS
+
+with Image.open(src_path) as im:
+    im = ImageOps.exif_transpose(im)
+    icc = im.info.get("icc_profile")
+    if icc:
+        if im.mode not in ("RGB", "CMYK"):
+            im = im.convert("RGB")
+        try:
+            src_prof = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            dst_prof = ImageCms.createProfile("sRGB")
+            im = ImageCms.profileToProfile(im, src_prof, dst_prof, outputMode="RGB")
+        except Exception:
+            im = im.convert("RGB")
+    elif im.mode != "RGB":
+        im = im.convert("RGB")
+
+    if im.width > max_px or im.height > max_px:
+        im.thumbnail((max_px, max_px), resampling)
+
+    out = io.BytesIO()
+    im.save(out, format="JPEG", quality=quality, subsampling=0, optimize=True)
+    sys.stdout.buffer.write(out.getvalue())
+`.trim();
+
+function detectPythonPillow() {
+  const candidates =
+    process.platform === "win32"
+      ? [
+          { cmd: "python", baseArgs: [] },
+          { cmd: "py", baseArgs: ["-3"] },
+          { cmd: "python3", baseArgs: [] },
+        ]
+      : [
+          { cmd: "python3", baseArgs: [] },
+          { cmd: "python", baseArgs: [] },
+        ];
+
+  for (const candidate of candidates) {
+    const res = spawnSync(candidate.cmd, [...candidate.baseArgs, "-c", PILLOW_PROBE_SCRIPT], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    if (!res.error && res.status === 0) {
+      const version = String(res.stdout || "").trim();
+      if (version) {
+        return { ...candidate, pillowVersion: version };
+      }
+    }
+  }
+  return null;
+}
+
+function isValidJpegBuffer(buf) {
+  return (
+    Buffer.isBuffer(buf) &&
+    buf.length >= 1024 &&
+    buf[0] === 0xff &&
+    buf[1] === 0xd8 &&
+    buf[buf.length - 2] === 0xff &&
+    buf[buf.length - 1] === 0xd9
+  );
+}
+
+/**
+ * 在打包期只读缩放默认头像（不改动原图），失败时按 strictAssets 决定报错或安全回退原图
+ */
+function loadOptimizedRuntimeAsset(assetPath, fileName, resizer, strictAssets) {
+  const rawBuf = fs.readFileSync(assetPath);
+  if (!resizer) {
+    if (strictAssets) {
+      throw new Error(
+        `[--strict-assets] 未检测到可用的 Python + Pillow 缩放工具，无法优化 ${fileName}（请安装 pillow）`
+      );
+    }
+    return { data: rawBuf, rawBytes: rawBuf.length, optimized: false };
+  }
+
+  const res = spawnSync(
+    resizer.cmd,
+    [
+      ...resizer.baseArgs,
+      "-c",
+      PILLOW_RESIZE_SCRIPT,
+      assetPath,
+      String(AVATAR_PACK_MAX_PX),
+      String(AVATAR_PACK_JPEG_QUALITY),
+    ],
+    {
+      encoding: null,
+      windowsHide: true,
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 30_000,
+    }
+  );
+
+  if (!res.error && res.status === 0 && isValidJpegBuffer(res.stdout)) {
+    const resizedBuf = res.stdout;
+    if (resizedBuf.length < rawBuf.length) {
+      const savedPct = (((rawBuf.length - resizedBuf.length) / rawBuf.length) * 100).toFixed(1);
+      console.log(
+        `[package-runtime] 优化默认头像 ${fileName}: ${rawBuf.length} -> ${resizedBuf.length} bytes (-${savedPct}%, ${AVATAR_PACK_MAX_PX}px q=${AVATAR_PACK_JPEG_QUALITY} 4:4:4, Pillow ${resizer.pillowVersion})`
+      );
+      return { data: resizedBuf, rawBytes: rawBuf.length, optimized: true };
+    }
+    return { data: rawBuf, rawBytes: rawBuf.length, optimized: true };
+  }
+
+  const errDetail = res.error
+    ? res.error.message
+    : String(res.stderr || "").trim() || `exit=${res.status}, bytes=${res.stdout ? res.stdout.length : 0}`;
+  if (strictAssets) {
+    throw new Error(`[--strict-assets] 优化默认头像 ${fileName} 失败: ${errDetail}`);
+  }
+  console.warn(
+    `[package-runtime] 警告: 优化默认头像 ${fileName} 失败，已安全回退原图 (${rawBuf.length} bytes): ${errDetail}`
+  );
+  return { data: rawBuf, rawBytes: rawBuf.length, optimized: false };
+}
 
 /** 预计算标准 IEEE 802.3 CRC32 查找表 */
 const CRC_TABLE = (() => {
@@ -119,7 +260,8 @@ function readVersionMeta() {
   return JSON.parse(fs.readFileSync(versionPath, "utf8"));
 }
 
-function packageRuntime(outDir) {
+function packageRuntime(outDir, options = {}) {
+  const strictAssets = Boolean(options && options.strictAssets);
   const meta = readVersionMeta();
   const runtimeJsPath = path.join(PROJECT_ROOT, "src", "geminiChatAvatar.patch.js");
   const reconcilerJsPath = path.join(PROJECT_ROOT, "src", "idleStateReconciler.cjs");
@@ -156,18 +298,36 @@ function packageRuntime(outDir) {
     },
   ];
 
+  const resizer = detectPythonPillow();
+  if (!resizer) {
+    if (strictAssets) {
+      throw new Error(
+        "[--strict-assets] 未检测到可用的 Python + Pillow 缩放工具，已阻断打包（请先安装 pillow==11.3.0）"
+      );
+    }
+    console.warn(
+      "[package-runtime] 警告: 未检测到 Python + Pillow，默认头像将安全回退打包原图（安装 `pip install pillow` 后可自动压缩至 512px）"
+    );
+  }
+
   for (const fileName of RUNTIME_ASSETS) {
     const assetPath = path.join(PROJECT_ROOT, "assets", fileName);
     if (!fs.existsSync(assetPath)) {
       throw new Error(`缺少运行时必须素材: ${assetPath}`);
     }
+    const { data } = loadOptimizedRuntimeAsset(assetPath, fileName, resizer, strictAssets);
     entries.push({
       name: `assets/${fileName}`,
-      data: fs.readFileSync(assetPath),
+      data,
     });
   }
 
   const zipBuf = buildZipBuffer(entries);
+  if (strictAssets && zipBuf.length >= MAX_STRICT_RUNTIME_ZIP_BYTES) {
+    throw new Error(
+      `[--strict-assets] 运行时包体积超限: ${zipBuf.length} bytes >= ${MAX_STRICT_RUNTIME_ZIP_BYTES} bytes (500 KB)`
+    );
+  }
   const embeddedPath = path.join(PROJECT_ROOT, "installer", "embedded", "geminichat-avatar-runtime.zip");
   fs.mkdirSync(path.dirname(embeddedPath), { recursive: true });
   fs.writeFileSync(embeddedPath, zipBuf);
@@ -255,8 +415,16 @@ function main() {
   }
 
   const outIdx = args.indexOf("--out");
-  const outDir = outIdx !== -1 ? args[outIdx + 1] : "";
-  packageRuntime(outDir);
+  let outDir = "";
+  if (outIdx !== -1) {
+    const nextArg = args[outIdx + 1];
+    if (!nextArg || nextArg.startsWith("--")) {
+      throw new Error("请提供 --out <outDir>");
+    }
+    outDir = nextArg;
+  }
+  const strictAssets = args.includes("--strict-assets");
+  packageRuntime(outDir, { strictAssets });
 }
 
 main();

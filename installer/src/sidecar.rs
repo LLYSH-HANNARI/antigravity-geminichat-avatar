@@ -1,8 +1,8 @@
 use crate::models::{
-    discover_local_models_summary, is_deprecated_base_model, normalize_base_model_name,
+    discover_local_models_summary_with_options, is_deprecated_base_model, normalize_base_model_name,
     LocalModelsSummary,
 };
-use crate::patcher::{inspect_asar, patch_asar_in_place, LOADER_VERSION};
+use crate::patcher::{inspect_asar_fast, patch_asar_in_place, sha256_bytes, LOADER_VERSION};
 use crate::paths::{
     avatar_config_path, avatars_dir, conversations_dir, detect_asar_path, gemini_config_dir,
     plugin_binary_path, plugin_root, relaunch_antigravity, shittim_config_path,
@@ -52,8 +52,16 @@ struct ModelsCacheEntry {
     summary: LocalModelsSummary,
 }
 
+struct HostDarkCacheEntry {
+    path: PathBuf,
+    file_len: u64,
+    modified: Option<SystemTime>,
+    is_dark: bool,
+}
+
 static ASAR_STATUS_CACHE: OnceLock<Mutex<Option<AsarStatusCacheEntry>>> = OnceLock::new();
 static MODELS_SUMMARY_CACHE: OnceLock<Mutex<Option<ModelsCacheEntry>>> = OnceLock::new();
+static HOST_DARK_CACHE: OnceLock<Mutex<Option<HostDarkCacheEntry>>> = OnceLock::new();
 
 fn invalidate_asar_status_cache() {
     if let Some(lock) = ASAR_STATUS_CACHE.get() {
@@ -77,7 +85,7 @@ fn get_cached_models_summary(force_refresh: bool) -> LocalModelsSummary {
             }
         }
     }
-    let summary = discover_local_models_summary(&conv_dir);
+    let summary = discover_local_models_summary_with_options(&conv_dir, force_refresh);
     if let Ok(mut guard) = lock.lock() {
         *guard = Some(ModelsCacheEntry {
             conv_dir,
@@ -229,7 +237,11 @@ fn normalize_avatar_config(raw: &Value) -> Value {
             );
         }
         if let Some(ms) = src.get("modelSettings").and_then(|v| v.as_object()) {
-            let mut next_ms = Map::new();
+            let mut next_ms: Map<String, Value> = Map::new();
+            // 先处理旧别名键（如 "Gemini 4 Neon"），再处理规范键（如 "Gemini Neon"），
+            // 确保规范键字段优先且不丢失旧键上独有的 avatarFile / speakerName。
+            let mut legacy_pairs: Vec<(&String, &Map<String, Value>, String)> = Vec::new();
+            let mut canonical_pairs: Vec<(&String, &Map<String, Value>, String)> = Vec::new();
             for (k, v) in ms {
                 let Some(obj) = v.as_object() else {
                     continue;
@@ -242,23 +254,32 @@ fn normalize_avatar_config(raw: &Value) -> Value {
                 if is_deprecated_base_model(k) || is_deprecated_base_model(&base_key) {
                     continue;
                 }
-                let mut entry = Map::new();
-                if let Some(sn) = obj.get("speakerName").and_then(|s| s.as_str()) {
-                    let t: String = sn.trim().chars().take(32).collect();
-                    if !t.is_empty() {
-                        entry.insert("speakerName".to_string(), json!(t));
-                    }
-                }
-                if let Some(af) = obj.get("avatarFile").and_then(|s| s.as_str()) {
-                    let sf = sanitize_avatar_file_name(af);
-                    if !sf.is_empty() {
-                        entry.insert("avatarFile".to_string(), json!(sf));
-                    }
-                }
-                if !entry.is_empty() {
-                    next_ms.insert(base_key, Value::Object(entry));
+                if k == &base_key {
+                    canonical_pairs.push((k, obj, base_key));
+                } else {
+                    legacy_pairs.push((k, obj, base_key));
                 }
             }
+            for (_k, obj, base_key) in legacy_pairs.into_iter().chain(canonical_pairs.into_iter()) {
+                let target = next_ms
+                    .entry(base_key)
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(entry) = target.as_object_mut() {
+                    if let Some(sn) = obj.get("speakerName").and_then(|s| s.as_str()) {
+                        let t: String = sn.trim().chars().take(32).collect();
+                        if !t.is_empty() {
+                            entry.insert("speakerName".to_string(), json!(t));
+                        }
+                    }
+                    if let Some(af) = obj.get("avatarFile").and_then(|s| s.as_str()) {
+                        let sf = sanitize_avatar_file_name(af);
+                        if !sf.is_empty() {
+                            entry.insert("avatarFile".to_string(), json!(sf));
+                        }
+                    }
+                }
+            }
+            next_ms.retain(|_, v| v.as_object().map(|o| !o.is_empty()).unwrap_or(false));
             dst.insert("modelSettings".to_string(), Value::Object(next_ms));
         }
         if let Some(away_val) = src.get("awayEasterEgg") {
@@ -291,7 +312,7 @@ fn build_asar_status_json() -> Value {
                 }
             }
 
-            let val = match inspect_asar(&asar_path) {
+            let val = match inspect_asar_fast(&asar_path) {
                 Ok(info) => {
                     let outdated = info
                         .loader_version
@@ -485,25 +506,55 @@ fn detect_system_lang() -> &'static str {
 }
 
 fn detect_host_is_dark() -> bool {
-    if let Ok(cfg_dir) = gemini_config_dir() {
-        let path = cfg_dir.join("config.json");
-        if let Ok(raw) = fs::read_to_string(path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                let mode = val
-                    .get("userSettings")
-                    .and_then(|u| u.get("themeMode"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-                if mode.contains("LIGHT") {
-                    return false;
-                }
-                if mode.contains("DARK") {
-                    return true;
-                }
+    let lock = HOST_DARK_CACHE.get_or_init(|| Mutex::new(None));
+    let Ok(cfg_dir) = gemini_config_dir() else {
+        return true;
+    };
+    let path = cfg_dir.join("config.json");
+    let Ok(meta) = fs::metadata(&path) else {
+        // 文件被删除或不可读时必须失效缓存并回退默认暗色
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        return true;
+    };
+    let file_len = meta.len();
+    let modified = meta.modified().ok();
+    {
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            if cached.path == path && cached.file_len == file_len && cached.modified == modified {
+                return cached.is_dark;
             }
         }
     }
-    true
+
+    let Ok(raw) = fs::read_to_string(&path) else {
+        // 瞬时读锁或读取失败时不写入缓存，回退默认暗色
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        // 半写入或非法 JSON 时不写入缓存，回退默认暗色
+        return true;
+    };
+    let mut is_dark = true;
+    let mode = val
+        .get("userSettings")
+        .and_then(|u| u.get("themeMode"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("");
+    if mode.contains("LIGHT") {
+        is_dark = false;
+    } else if mode.contains("DARK") {
+        is_dark = true;
+    }
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(HostDarkCacheEntry {
+        path,
+        file_len,
+        modified,
+        is_dark,
+    });
+    is_dark
 }
 
 fn resolve_sidecar_html(root: &Path) -> Result<Vec<u8>> {
@@ -658,6 +709,33 @@ fn send_json(stream: &mut TcpStream, status: &str, val: &Value) {
     send_response(stream, status, "application/json; charset=utf-8", &body);
 }
 
+fn send_json_with_etag(
+    stream: &mut TcpStream,
+    if_none_match: Option<&str>,
+    val: &Value,
+) {
+    let body = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
+    let digest = sha256_bytes(&body);
+    let etag = format!("W/\"{}\"", &digest[..16]);
+    if let Some(inm) = if_none_match {
+        if inm.trim() == etag {
+            let hdr = format!(
+                "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nCache-Control: no-cache\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.flush();
+            return;
+        }
+    }
+    let hdr = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nETag: {etag}\r\nCache-Control: no-cache\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(hdr.as_bytes());
+    let _ = stream.write_all(&body);
+    let _ = stream.flush();
+}
+
 fn parse_query_params(query: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for pair in query.split('&') {
@@ -789,8 +867,11 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
         ("GET", "/api/state") => {
             let mut st = read_state(&root);
             let running_version = read_runtime_version(&root);
-            // 自愈：若无待退出切换的 staged 文件且 pendingUpdateVersion <= 当前运行版本，自动清空残留标记
-            if !has_pending_staged_swap(&root) && !st.pending_loader_upgrade {
+            // 自愈：先短路判断是否存在 pending_update_version，避免每 3.5s 闲置轮询无条件探测磁盘 staged/ASAR
+            if st.pending_update_version.is_some()
+                && !st.pending_loader_upgrade
+                && !has_pending_staged_swap(&root)
+            {
                 let stale_pending = st
                     .pending_update_version
                     .as_deref()
@@ -811,9 +892,9 @@ fn handle_client(mut stream: TcpStream, cfg: Arc<SidecarConfig>) {
                 obj.insert("runningVersion".to_string(), json!(running_version));
             }
             let models_summary = get_cached_models_summary(false);
-            send_json(
+            send_json_with_etag(
                 &mut stream,
-                "200 OK",
+                headers.get("if-none-match").map(|s| s.as_str()),
                 &json!({
                     "ok": true,
                     "config": read_avatar_config(),
@@ -1251,7 +1332,7 @@ mod tests {
             ),
         );
         assert!(r5.starts_with("HTTP/1.1 200"));
-        assert!(r5.contains(r#""Gemini 4 Neon""#));
+        assert!(r5.contains(r#""Gemini Neon""#));
 
         // 5b. 验证孤儿头像文件回收：上传 -> 重置头像后旧文件必须立即从磁盘删除
         let avatars_path = user_data.join("avatars");
@@ -1464,8 +1545,10 @@ mod tests {
 
         let cleaned = normalize_avatar_config(&json!({
             "modelSettings": {
-                "Gemini 4 Neon": { "speakerName": "Neon" },
+                "Gemini 4 Neon": { "speakerName": "OldNeon", "avatarFile": "keep-neon.webp" },
+                "Gemini Neon": { "speakerName": "Neon" },
                 "Gemini 4 Carbon": { "speakerName": "Carbon" },
+                "Gemini 4 Hydrogen": { "speakerName": "Hydrogen", "avatarFile": "keep-h.webp" },
                 "Claude Sonnet 5.5": { "speakerName": "Sonnet" },
                 "Gemini 3.8 Flash": { "speakerName": "OldFlash" },
                 "Gemini 4 Argon": { "speakerName": "OldArgon" },
@@ -1476,9 +1559,15 @@ mod tests {
             }
         }));
         let ms = cleaned["modelSettings"].as_object().unwrap();
-        assert!(ms.contains_key("Gemini 4 Neon"));
-        assert!(ms.contains_key("Gemini 4 Carbon"));
+        assert_eq!(ms["Gemini Neon"]["speakerName"], json!("Neon"));
+        assert_eq!(ms["Gemini Neon"]["avatarFile"], json!("keep-neon.webp"));
+        assert_eq!(ms["Gemini Carbon"]["speakerName"], json!("Carbon"));
+        assert_eq!(ms["Gemini Hydrogen"]["speakerName"], json!("Hydrogen"));
+        assert_eq!(ms["Gemini Hydrogen"]["avatarFile"], json!("keep-h.webp"));
         assert!(ms.contains_key("Claude Sonnet 5.5"));
+        assert!(!ms.contains_key("Gemini 4 Neon"));
+        assert!(!ms.contains_key("Gemini 4 Carbon"));
+        assert!(!ms.contains_key("Gemini 4 Hydrogen"));
         assert!(!ms.contains_key("Gemini 3.8 Flash"));
         assert!(!ms.contains_key("Gemini 4 Argon"));
         assert!(!ms.contains_key("Claude Opus 4.6 Thinking"));
@@ -1538,6 +1627,55 @@ mod tests {
         );
         assert!(r_reset_g.starts_with("HTTP/1.1 200"));
         assert_eq!(count_avatar_files(), 0, "两者均重置后 avatars/ 应为空");
+
+        // 12. 验证 GET /api/state ETag / 304 缓存闭环与写后失效
+        let l6 = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p6 = l6.local_addr().unwrap().port();
+        let c6 = Arc::clone(&cfg);
+        thread::spawn(move || {
+            for inc in l6.incoming().take(4) {
+                if let Ok(s) = inc {
+                    let cc = Arc::clone(&c6);
+                    thread::spawn(move || handle_client(s, cc));
+                }
+            }
+        });
+        let r_etag_1 = send_raw_http(
+            p6,
+            "GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\n\r\n",
+        );
+        assert!(r_etag_1.starts_with("HTTP/1.1 200"));
+        let etag_val = r_etag_1
+            .lines()
+            .find_map(|l| l.strip_prefix("ETag: ").or_else(|| l.strip_prefix("etag: ")))
+            .expect("GET /api/state 应返回 ETag")
+            .trim()
+            .to_string();
+        let r_etag_304 = send_raw_http(
+            p6,
+            &format!(
+                "GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nIf-None-Match: {etag_val}\r\n\r\n"
+            ),
+        );
+        assert!(r_etag_304.starts_with("HTTP/1.1 304"));
+        let mut_body = r#"{"speakerName":"ETagChanged"}"#;
+        let r_mut = send_raw_http(
+            p6,
+            &format!(
+                "POST /api/config HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+                mut_body.len(),
+                mut_body
+            ),
+        );
+        assert!(r_mut.starts_with("HTTP/1.1 200"));
+        let r_etag_after = send_raw_http(
+            p6,
+            &format!(
+                "GET /api/state HTTP/1.1\r\nHost: localhost\r\nX-Sidecar-Token: secret-tok\r\nIf-None-Match: {etag_val}\r\n\r\n"
+            ),
+        );
+        assert!(r_etag_after.starts_with("HTTP/1.1 200"));
+        assert!(r_etag_after.contains(r#""speakerName":"ETagChanged""#));
 
         env::remove_var("AG_GEMINICHAT_ASAR_PATH");
         env::remove_var("AG_SHITTIM_USER_DATA_DIR");

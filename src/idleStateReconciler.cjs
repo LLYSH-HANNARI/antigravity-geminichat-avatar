@@ -134,6 +134,8 @@ const ASCII_CAT_LINES = [
   "  > ^ <  ",
 ].join("\n");
 
+const ENCODED_POOLS_JSON = JSON.stringify(ENCODED_LOCALE_POOLS);
+
 /**
  * 在主进程解码指定语言包（供单测与 DevTools 横幅使用）
  * @param {"zh"|"en"|string} lang
@@ -177,7 +179,7 @@ function buildDevtoolsBannerScript(lang) {
 function buildReconcilerBootstrapScript(options = {}) {
   const langKey = String(options.lang || "").toLowerCase().startsWith("zh") ? "zh" : "en";
   const debugInit = Boolean(options.debug);
-  const encodedJson = JSON.stringify(ENCODED_LOCALE_POOLS);
+  const encodedJson = ENCODED_POOLS_JSON;
 
   return `
     (() => {
@@ -185,15 +187,7 @@ function buildReconcilerBootstrapScript(options = {}) {
       const INITIAL_LANG = ${JSON.stringify(langKey)};
       const INITIAL_DEBUG = ${debugInit ? "true" : "false"};
 
-      const ensureReconcilerStyle = () => {
-        let st = document.getElementById("ag-idle-reconciler-style");
-        if (!st && document.head) {
-          st = document.createElement("style");
-          st.id = "ag-idle-reconciler-style";
-          document.head.appendChild(st);
-        }
-        if (!st) return;
-        st.textContent = [
+      const RECONCILER_CSS_TEXT = [
           ".ag-ir-ph-host { position: relative !important; }",
           ".ag-ir-ph-host::placeholder { color: transparent !important; opacity: 0 !important; }",
           ".ag-ir-ph-host [data-placeholder]::before, .ag-ir-ph-host [data-slate-placeholder], .ag-ir-ph-host .ProseMirror p.is-editor-empty:first-child::before { opacity: 0 !important; }",
@@ -379,9 +373,24 @@ function buildReconcilerBootstrapScript(options = {}) {
           "  user-select: none;",
           "}"
         ].join("\\n");
+
+      const ensureReconcilerStyle = () => {
+        let st = document.getElementById("ag-idle-reconciler-style");
+        if (!st && document.head) {
+          st = document.createElement("style");
+          st.id = "ag-idle-reconciler-style";
+          document.head.appendChild(st);
+        }
+        if (!st) return;
+        if (st.textContent !== RECONCILER_CSS_TEXT) {
+          st.textContent = RECONCILER_CSS_TEXT;
+        }
       };
 
-      ensureReconcilerStyle();
+      const removeReconcilerStyle = () => {
+        const st = document.getElementById("ag-idle-reconciler-style");
+        if (st && st.parentNode) st.parentNode.removeChild(st);
+      };
 
       if (window.__agIdleReconciler) {
         window.__agIdleReconciler.setLang(INITIAL_LANG);
@@ -424,6 +433,7 @@ function buildReconcilerBootstrapScript(options = {}) {
 
       const state = {
         enabled: false,
+        listenersAttached: false,
         lang: INITIAL_LANG,
         debug: INITIAL_DEBUG,
         nextGlobalReadyAt: 0,
@@ -893,16 +903,16 @@ function buildReconcilerBootstrapScript(options = {}) {
         state.idleTimer = 0;
       };
 
-      document.addEventListener("focusin", (ev) => {
+      const onFocusIn = (ev) => {
         if (!state.enabled) return;
         const t = ev.target;
         if (t && t.closest && t.closest('[data-testid="agent-input-box"]')) {
           clearPhOverlay();
           clearGhostType();
         }
-      }, true);
+      };
 
-      document.addEventListener("keydown", (ev) => {
+      const onKeyDown = (ev) => {
         if (!state.enabled) return;
         if (state.idleActive) deactivateFocusedIdle();
         scheduleIdleTimer(false);
@@ -918,9 +928,9 @@ function buildReconcilerBootstrapScript(options = {}) {
           clearPhOverlay();
           clearGhostType();
         }
-      }, true);
+      };
 
-      document.addEventListener("input", (ev) => {
+      const onInput = (ev) => {
         if (!state.enabled) return;
         const t = ev.target;
         if (!t || !t.closest || !t.closest('[data-testid="agent-input-box"]')) return;
@@ -942,9 +952,9 @@ function buildReconcilerBootstrapScript(options = {}) {
             commitTrigger("ph_clear");
           }
         }
-      }, true);
+      };
 
-      document.addEventListener("click", (ev) => {
+      const onClick = (ev) => {
         if (!state.enabled) return;
         scheduleIdleTimer(false);
         clearGhostType();
@@ -999,9 +1009,9 @@ function buildReconcilerBootstrapScript(options = {}) {
             }
           }
         }
-      }, true);
+      };
 
-      document.addEventListener("pointerover", (ev) => {
+      const onPointerOver = (ev) => {
         if (!state.enabled) return;
         const target = ev.target;
         if (!target || !target.closest) return;
@@ -1075,9 +1085,9 @@ function buildReconcilerBootstrapScript(options = {}) {
             commitTrigger("del_tremble");
           }
         }
-      }, true);
+      };
 
-      document.addEventListener("pointerout", (ev) => {
+      const onPointerOut = (ev) => {
         if (!state.enabled) return;
         if (state.ghostHoverTarget && ev.target && state.ghostHoverTarget.contains(ev.target)) {
           if (!ev.relatedTarget || !state.ghostHoverTarget.contains(ev.relatedTarget)) {
@@ -1091,23 +1101,23 @@ function buildReconcilerBootstrapScript(options = {}) {
             clearDelTremble();
           }
         }
-      }, true);
+      };
 
-      window.addEventListener("mousemove", () => {
+      const onMouseMove = () => {
         if (state.enabled && !state.idleActive) scheduleIdleTimer(false);
-      }, { capture: true, passive: true });
+      };
 
-      window.addEventListener("blur", () => {
+      const onWindowBlur = () => {
         deactivateFocusedIdle();
         clearTrackedTimeout(state.idleTimer);
         state.idleTimer = 0;
-      });
+      };
 
-      window.addEventListener("focus", () => {
+      const onWindowFocus = () => {
         if (state.enabled) scheduleIdleTimer(true);
-      });
+      };
 
-      window.addEventListener("scroll", (ev) => {
+      const onScroll = (ev) => {
         if (!state.enabled) return;
         const now = Date.now();
         if (now - state.lastScrollCheckAt < 220) return;
@@ -1145,7 +1155,37 @@ function buildReconcilerBootstrapScript(options = {}) {
             });
           }
         }
-      }, { capture: true, passive: true });
+      };
+
+      // 统一监听器描述表（[target, event, handler, addOpts, captureFlag]），保证关闭态 0 监听且解绑参数严格一致
+      const LISTENER_SPECS = [
+        [document, "focusin", onFocusIn, true, true],
+        [document, "keydown", onKeyDown, true, true],
+        [document, "input", onInput, true, true],
+        [document, "click", onClick, true, true],
+        [document, "pointerover", onPointerOver, true, true],
+        [document, "pointerout", onPointerOut, true, true],
+        [window, "mousemove", onMouseMove, { capture: true, passive: true }, true],
+        [window, "blur", onWindowBlur, false, false],
+        [window, "focus", onWindowFocus, false, false],
+        [window, "scroll", onScroll, { capture: true, passive: true }, true],
+      ];
+
+      const attachListeners = () => {
+        if (state.listenersAttached) return;
+        state.listenersAttached = true;
+        for (const [target, evName, fn, addOpts] of LISTENER_SPECS) {
+          target.addEventListener(evName, fn, addOpts);
+        }
+      };
+
+      const detachListeners = () => {
+        if (!state.listenersAttached) return;
+        state.listenersAttached = false;
+        for (const [target, evName, fn, _addOpts, capture] of LISTENER_SPECS) {
+          target.removeEventListener(evName, fn, capture);
+        }
+      };
 
       window.__agIdleReconciler = {
         setEnabled(next) {
@@ -1153,9 +1193,12 @@ function buildReconcilerBootstrapScript(options = {}) {
           if (state.enabled === flag) return;
           state.enabled = flag;
           if (!flag) {
+            detachListeners();
             clearAllTransients();
+            removeReconcilerStyle();
           } else {
             ensureReconcilerStyle();
+            attachListeners();
             scheduleIdleTimer(true);
           }
         },

@@ -1,5 +1,5 @@
-use crate::asar::AsarArchive;
-use crate::patcher::{inspect_asar, patch_asar_in_place, sha256_bytes, write_asar_safely};
+use crate::asar::AsarReader;
+use crate::patcher::{inspect_asar_fast, patch_asar_in_place, sha256_file, write_asar_safely};
 use crate::paths::{
     detect_asar_path, gemini_config_dir, is_safe_plugin_dir_to_delete, plugin_root,
     spawn_detached_executable, PLUGIN_ID,
@@ -11,7 +11,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(target_os = "windows")]
 use crate::paths::CREATE_NO_WINDOW;
@@ -74,7 +74,7 @@ pub fn handle_hook_session_start(explicit_asar: Option<&Path>) -> Result<()> {
         return Ok(());
     }
 
-    let Ok(info) = inspect_asar(&asar_path) else {
+    let Ok(info) = inspect_asar_fast(&asar_path) else {
         println!("{{}}");
         return Ok(());
     };
@@ -113,7 +113,7 @@ pub fn handle_hook_session_start(explicit_asar: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// 官方 quitAndInstall 接力监听：等待官方写入新版 app.asar 后第一时间自动就地重注入
+/// 官方 quitAndInstall 接力监听：元数据预检 + 流式哈希 + 全树边界稳定性校验，等待新版 app.asar 完整落盘后重注入
 pub fn handle_watch_update(
     asar_path: &Path,
     old_hash: &str,
@@ -122,30 +122,76 @@ pub fn handle_watch_update(
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(30));
     let mut consecutive_valid = 0u8;
+    let mut last_unchanged_meta: Option<(u64, Option<SystemTime>)> = None;
+    let mut unchanged_ticks = 0u8;
+    let mut prev_valid_hash: Option<String> = None;
+    let mut prev_valid_meta: Option<(u64, Option<SystemTime>)> = None;
 
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(500));
 
-        let Ok(raw) = fs::read(asar_path) else {
+        let Ok(meta) = fs::metadata(asar_path) else {
             consecutive_valid = 0;
+            prev_valid_hash = None;
+            prev_valid_meta = None;
             continue;
         };
-        let cur_hash = sha256_bytes(&raw);
-        if cur_hash == old_hash {
+        let cur_meta = (meta.len(), meta.modified().ok());
+
+        // 若元数据与上次确认等于 old_hash 时完全一致，跳过读盘；每 10 tick (5s) 做一次兜底流式哈希校验防同秒同长替换
+        if last_unchanged_meta == Some(cur_meta) && unchanged_ticks < 10 {
+            unchanged_ticks += 1;
             consecutive_valid = 0;
+            prev_valid_hash = None;
+            prev_valid_meta = None;
             continue;
         }
-        if AsarArchive::parse(&raw).is_err() {
+        unchanged_ticks = 0;
+
+        let Ok(cur_hash) = sha256_file(asar_path) else {
             consecutive_valid = 0;
+            prev_valid_hash = None;
+            prev_valid_meta = None;
+            continue;
+        };
+        if cur_hash == old_hash {
+            last_unchanged_meta = Some(cur_meta);
+            consecutive_valid = 0;
+            prev_valid_hash = None;
+            prev_valid_meta = None;
+            continue;
+        }
+        last_unchanged_meta = None;
+
+        let Ok(mut reader) = AsarReader::open(asar_path) else {
+            consecutive_valid = 0;
+            prev_valid_hash = None;
+            prev_valid_meta = None;
+            continue;
+        };
+        if reader.validate_data_bounds().is_err()
+            || !matches!(reader.read_file("dist/main.js"), Ok(Some(_)))
+        {
+            consecutive_valid = 0;
+            prev_valid_hash = None;
+            prev_valid_meta = None;
             continue;
         }
 
-        consecutive_valid += 1;
+        if prev_valid_hash.as_deref() == Some(cur_hash.as_str())
+            && prev_valid_meta == Some(cur_meta)
+        {
+            consecutive_valid += 1;
+        } else {
+            consecutive_valid = 1;
+            prev_valid_hash = Some(cur_hash);
+            prev_valid_meta = Some(cur_meta);
+        }
         if consecutive_valid < 2 {
             continue;
         }
 
-        if let Ok(info) = inspect_asar(asar_path) {
+        if let Ok(info) = inspect_asar_fast(asar_path) {
             if info.patched {
                 return Ok(());
             }

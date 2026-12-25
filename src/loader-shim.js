@@ -361,6 +361,25 @@ function triggerRelaunch() {
 }
 
 /**
+ * 同步分块流式计算文件 SHA256（固定 64KB 缓冲，避免整包读入上百 MB app.asar 造成内存峰值）
+ * @param {string} filePath
+ */
+function sha256FileSync(filePath) {
+  const hash = crypto.createHash("sha256");
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  const fd = fs.openSync(filePath, "r");
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+/**
  * 纯内存挂钩 electron-updater.autoUpdater.quitAndInstall：
  * 不修改 dist/updater.js，避免与 Shittim Chest 等其他补丁冲突。
  */
@@ -380,8 +399,7 @@ function hookOfficialUpdaterInMemory() {
       if (!fs.existsSync(bin) || !asarPath || !fs.existsSync(asarPath)) {
         return;
       }
-      const buf = fs.readFileSync(asarPath);
-      const oldHash = crypto.createHash("sha256").update(buf).digest("hex");
+      const oldHash = sha256FileSync(asarPath);
       global.__agGeminiChatWatchSpawned = true;
       const child = spawn(
         bin,

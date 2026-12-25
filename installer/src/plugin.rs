@@ -229,7 +229,7 @@ pub fn ensure_session_baseline_at(session_file: &Path, conv_dir: &Path) -> Resul
         fs::create_dir_all(parent)?;
     }
     let initial = serde_json::json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "installedAt": now_ms,
         "legacyConvIds": legacy_ids.into_iter().collect::<Vec<String>>(),
         "sessions": {}
